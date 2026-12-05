@@ -18,7 +18,7 @@ line at a time and treat the next "Send keys:" as "finished", so commands are
 never interleaved.
 
 Settings (command line flag or environment variable):
-  --host        SNOEP_HOST        kiosk bind address, default 0.0.0.0
+  --host        SNOEP_HOST        kiosk bind address, default 127.0.0.1
   --port        SNOEP_PORT        kiosk port, default 8080
   --admin-host  SNOEP_ADMIN_HOST  admin bind address, default 0.0.0.0
   --admin-port  SNOEP_ADMIN_PORT  admin port, default 80 (0 = off)
@@ -947,7 +947,7 @@ def main() -> None:
     default_data = env("SNOEP_DATA", str(Path(__file__).resolve().parent / "data"))
     p = argparse.ArgumentParser(description="Snoepautomaat web interface")
     p.add_argument("command", nargs="?", default="serve", choices=["serve", "set-password"])
-    p.add_argument("--host", default=env("SNOEP_HOST", "0.0.0.0"))
+    p.add_argument("--host", default=env("SNOEP_HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("SNOEP_PORT", "8080")))
     p.add_argument("--admin-host", default=env("SNOEP_ADMIN_HOST", "0.0.0.0"))
     p.add_argument("--admin-port", type=int, default=int(env("SNOEP_ADMIN_PORT", "80")))
