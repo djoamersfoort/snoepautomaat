@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snoepautomaat · Inloggen</title>
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  body { align-items: center; justify-content: center; }
+  form { background: var(--panel); border-radius: 18px; padding: 28px; width: min(360px, 92vw); display: flex; flex-direction: column; gap: 6px; }
+  h1 { margin: 0 0 12px; font-size: 22px; }
+  label { font-size: 14px; color: var(--muted); font-weight: 600; margin-top: 8px; }
+  input { background: #0f1115; color: var(--text); border: 1px solid #343a44; border-radius: 10px; padding: 11px 12px; font: 16px system-ui, sans-serif; }
+  input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  .btn { margin-top: 16px; }
+  .err { color: var(--err); font-size: 14px; }
+  code { background: #0f1115; padding: 2px 6px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1>Snoepautomaat beheer</h1>
+  <div class="err" id="err"></div>
+  <label for="u">Gebruikersnaam</label>
+  <input id="u" name="username" autocomplete="username" autofocus required>
+  <label for="p">Wachtwoord</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required>
+  <button class="btn primary">Inloggen</button>
+</form>
+<script>
+const e = new URLSearchParams(location.search).get("error");
+const box = document.getElementById("err");
+if (e === "nouser") box.innerHTML = "Er is nog geen wachtwoord ingesteld. Voer op de server uit: <code>sudo snoep-set-password</code>";
+else if (e) box.textContent = "Onjuiste gebruikersnaam of wachtwoord.";
+</script>
+</body>
+</html>

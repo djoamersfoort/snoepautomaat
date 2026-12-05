@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snoepautomaat · Beheer</title>
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  .hint { color: var(--muted); font-size: 14px; padding: 10px 16px 0; }
+  .machine { padding: 12px 16px 16px; }
+  .slot:hover { border-color: var(--accent); }
+  .slot.empty { cursor: pointer; }
+
+  #editor { position: fixed; inset: 0; background: #000a; display: none; align-items: center; justify-content: center; z-index: 20; padding: 16px; }
+  #editor.open { display: flex; }
+  .panel { background: var(--panel); border-radius: 18px; width: min(560px, 100%); max-height: 100%; overflow-y: auto; padding: 22px; }
+  .panel h2 { margin: 0 0 16px; display: flex; align-items: center; gap: 10px; }
+  .panel h2 .code { font: 800 22px ui-monospace, Menlo, monospace; background: var(--key); padding: 4px 10px; border-radius: 8px; }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
+  input[type=text] { width: 100%; background: #0f1115; color: var(--text); border: 1px solid #343a44; border-radius: 10px;
+    padding: 11px 12px; font: 16px system-ui, sans-serif; }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  .pricewrap { position: relative; }
+  .pricewrap span { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+  .pricewrap input { padding-left: 30px; }
+  .imagebox { display: flex; gap: 14px; align-items: center; }
+  .preview { width: 120px; height: 120px; flex: none; border-radius: 12px; background: #0f1115; border: 1px dashed #343a44;
+    display: flex; align-items: center; justify-content: center; overflow: hidden; color: #4a515d; font-size: 13px; }
+  .preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .imagebtns { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  .check { display: flex; align-items: center; gap: 10px; margin-top: 16px; color: var(--text); font-weight: 500; font-size: 15px; cursor: pointer; }
+  .check input { width: 20px; height: 20px; accent-color: var(--accent); }
+  details { margin-top: 16px; color: var(--muted); font-size: 14px; }
+  details summary { cursor: pointer; }
+  details p { margin: 8px 0 0; }
+  .actions { display: flex; gap: 10px; margin-top: 22px; flex-wrap: wrap; }
+  .actions .grow { flex: 1; }
+  .err { color: var(--err); font-size: 14px; min-height: 18px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Snoepautomaat</h1>
+  <nav>
+    <a href="/" class="active">Producten</a>
+    <a href="/keypad">Toetsenbord</a>
+  </nav>
+  <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
+  <a class="btn" href="/logout">Uitloggen</a>
+</header>
+<div class="hint">Klik op een vak om het product, de prijs en de foto in te stellen. Wijzigingen staan meteen op het scherm.</div>
+<main class="machine" id="machine"></main>
+
+<div id="editor" role="dialog" aria-modal="true">
+  <form class="panel" id="form" autocomplete="off">
+    <h2>Vak <span class="code" id="ecode"></span></h2>
+
+    <label for="name">Productnaam</label>
+    <input type="text" id="name" maxlength="60" placeholder="bijv. Mars">
+
+    <label for="price">Prijs</label>
+    <div class="pricewrap"><span>€</span><input type="text" id="price" inputmode="decimal" placeholder="1,50"></div>
+
+    <label>Foto</label>
+    <div class="imagebox">
+      <div class="preview" id="preview">geen foto</div>
+      <div class="imagebtns">
+        <button type="button" class="btn" id="pickimg">Foto kiezen…</button>
+        <button type="button" class="btn danger" id="rmimg">Foto verwijderen</button>
+        <input type="file" id="file" accept="image/*" hidden>
+      </div>
+    </div>
+
+    <label class="check"><input type="checkbox" id="soldout"> Uitverkocht (op het scherm als leeg tonen)</label>
+
+    <details id="adv">
+      <summary>Geavanceerd: toetsen</summary>
+      <p>Toetsen die op de automaat worden ingedrukt als iemand dit vak kiest. Leeg = de vakcode.</p>
+      <input type="text" id="keys" style="text-transform: uppercase">
+    </details>
+
+    <div class="err" id="err"></div>
+    <div class="actions">
+      <button type="button" class="btn danger" id="clear">Vak leegmaken</button>
+      <button type="button" class="btn" id="test" title="Drukt de toetsen van dit vak in op de automaat">Test</button>
+      <span class="grow"></span>
+      <button type="button" class="btn" id="cancel">Annuleren</button>
+      <button type="submit" class="btn primary" id="save">Opslaan</button>
+    </div>
+  </form>
+</div>
+
+<div id="toast"></div>
+
+<script src="/static/slots.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const editor = $("editor");
+let products = null;
+let editing = null;          // slot being edited
+let newFile = null;          // picture picked but not uploaded yet
+let removeImage = false;
+
+async function api(method, url, body) {
+  const opts = { method };
+  if (body instanceof FormData) opts.body = body;
+  else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers = { "Content-Type": "application/json" }; }
+  const res = await fetch(url, opts);
+  if (res.status === 401) { location.href = "/login"; throw new Error("Niet ingelogd"); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function parsePrice(text) {
+  const t = text.trim().replace("€", "").replace(",", ".").trim();
+  if (!t) return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) throw new Error("Prijs moet een bedrag zijn, bijv. 1,50");
+  return Math.round(parseFloat(t) * 100);
+}
+
+function setPreview(src) {
+  const p = $("preview");
+  p.textContent = "";
+  if (src) { const img = el("img"); img.src = src; p.append(img); }
+  else p.textContent = "geen foto";
+  $("rmimg").hidden = !src;
+}
+
+function openEditor(s) {
+  editing = s;
+  newFile = null;
+  removeImage = false;
+  $("ecode").textContent = s.code;
+  $("name").value = s.name;
+  $("price").value = s.price == null ? "" : (s.price / 100).toFixed(2).replace(".", ",");
+  $("soldout").checked = s.soldout;
+  $("keys").value = s.custom_keys ? s.keys : "";
+  $("keys").placeholder = s.code;
+  $("adv").open = s.custom_keys;
+  $("err").textContent = "";
+  setPreview(s.image);
+  editor.classList.add("open");
+  $("name").focus();
+}
+
+function closeEditor() {
+  editor.classList.remove("open");
+  editing = null;
+}
+
+$("pickimg").onclick = () => $("file").click();
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  newFile = f;
+  removeImage = false;
+  setPreview(URL.createObjectURL(f));
+  $("file").value = "";
+};
+$("rmimg").onclick = () => { newFile = null; removeImage = true; setPreview(null); };
+$("cancel").onclick = closeEditor;
+editor.onclick = (e) => { if (e.target === editor) closeEditor(); };
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && editing) closeEditor(); });
+
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const code = editing.code;
+  $("err").textContent = "";
+  $("save").disabled = true;
+  try {
+    await api("PUT", `/api/slots/${code}`, {
+      name: $("name").value,
+      price: parsePrice($("price").value),
+      soldout: $("soldout").checked,
+      keys: $("keys").value,
+    });
+    if (newFile) {
+      const fd = new FormData();
+      fd.append("image", newFile);
+      await api("POST", `/api/slots/${code}/image`, fd);
+    } else if (removeImage) {
+      await api("DELETE", `/api/slots/${code}/image`);
+    }
+    closeEditor();
+    toast(`Vak ${code} opgeslagen`, true);
+  } catch (err) {
+    $("err").textContent = err.message;
+  } finally {
+    $("save").disabled = false;
+  }
+};
+
+$("clear").onclick = async () => {
+  const code = editing.code;
+  if (!confirm(`Vak ${code} helemaal leegmaken (naam, prijs en foto)?`)) return;
+  try {
+    await api("DELETE", `/api/slots/${code}`);
+    closeEditor();
+    toast(`Vak ${code} leeggemaakt`, true);
+  } catch (err) { $("err").textContent = err.message; }
+};
+
+$("test").onclick = async () => {
+  const code = editing.code;
+  $("test").disabled = true;
+  try {
+    const r = await api("POST", "/api/select", { slot: code });
+    toast(`Ingedrukt: ${r.line}`, true);
+  } catch (err) { $("err").textContent = err.message; }
+  finally { $("test").disabled = false; }
+};
+
+connectLive({
+  state: showState,
+  products: (data) => { products = data; renderMachine($("machine"), data, openEditor, true); },
+  close: () => { $("statustext").textContent = "Server niet bereikbaar…"; $("dot").className = "dot"; },
+});
+</script>
+</body>
+</html>

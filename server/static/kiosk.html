@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Snoepautomaat</title>
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  body { user-select: none; -webkit-user-select: none; }
+  header.top h1 { font-size: clamp(18px, 3vmin, 28px); }
+
+  #pick { position: fixed; inset: 0; background: #000b; display: none; align-items: center; justify-content: center; z-index: 20; padding: 5vmin; }
+  #pick.open { display: flex; }
+  .card { background: var(--panel); border-radius: 22px; width: min(560px, 100%); padding: 24px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+  .card .bigpic { width: 100%; height: min(42vh, 360px); display: flex; align-items: center; justify-content: center; }
+  .card .bigpic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .card .bigpic .placeholder { font-size: 120px; font-weight: 800; color: #4a515d; }
+  .card h2 { margin: 6px 0 0; font-size: clamp(24px, 4.5vmin, 40px); }
+  .card .meta { display: flex; gap: 16px; align-items: baseline; }
+  .card .bigprice { font-size: clamp(28px, 5vmin, 44px); font-weight: 800; color: var(--accent); }
+  .card .bigcode { font: 800 clamp(20px, 3.5vmin, 30px) ui-monospace, Menlo, monospace; color: var(--muted); }
+  .card .actions { display: flex; gap: 12px; width: 100%; margin-top: 10px; }
+  .card .actions .btn { flex: 1; font-size: clamp(18px, 3vmin, 26px); padding: 20px; border-radius: 14px; }
+  .card .actions .btn.primary { flex: 2; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Kies je snoep</h1>
+  <span class="spacer"></span>
+  <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
+</header>
+
+<main class="machine" id="machine"></main>
+
+<div id="pick" role="dialog" aria-modal="true">
+  <div class="card">
+    <div class="bigpic" id="pickpic"></div>
+    <h2 id="pickname"></h2>
+    <div class="meta"><span class="bigprice" id="pickprice"></span><span class="bigcode" id="pickcode"></span></div>
+    <div class="actions">
+      <button class="btn" id="cancel">Terug</button>
+      <button class="btn primary" id="choose">Kies</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script src="/static/slots.js"></script>
+<script>
+const machineEl = document.getElementById("machine");
+const pick = document.getElementById("pick");
+const chooseBtn = document.getElementById("choose");
+let state = { connected: false, ready: false, busy: false };
+let current = null;      // slot shown in the dialog
+let closeTimer;
+
+function openPick(s) {
+  current = s;
+  const pic = document.getElementById("pickpic");
+  pic.textContent = "";
+  if (s.image) { const img = el("img"); img.src = s.image; img.alt = ""; pic.append(img); }
+  else pic.append(el("span", "placeholder", s.name.slice(0, 1).toUpperCase()));
+  document.getElementById("pickname").textContent = s.name;
+  document.getElementById("pickprice").textContent = formatPrice(s.price);
+  document.getElementById("pickcode").textContent = s.code;
+  updateChoose();
+  pick.classList.add("open");
+  armClose(20000);
+}
+
+function closePick() {
+  pick.classList.remove("open");
+  current = null;
+  clearTimeout(closeTimer);
+}
+
+function armClose(ms) {
+  clearTimeout(closeTimer);
+  closeTimer = setTimeout(closePick, ms);
+}
+
+function updateChoose(text) {
+  const ok = state.connected && state.ready;
+  chooseBtn.disabled = !ok || chooseBtn.dataset.sending === "1";
+  chooseBtn.textContent = text || (ok ? `Kies ${current ? current.code : ""}` : "Automaat niet verbonden");
+}
+
+chooseBtn.onclick = async () => {
+  if (!current) return;
+  const s = current;
+  chooseBtn.dataset.sending = "1";
+  updateChoose("Bezig…");
+  try {
+    const res = await fetch("/api/select", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot: s.code }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    updateChoose(`✓ ${s.code} gekozen`);
+    armClose(1500);
+  } catch (e) {
+    toast("Kiezen lukte niet: " + e.message);
+    updateChoose();
+  } finally {
+    chooseBtn.dataset.sending = "";
+  }
+};
+
+document.getElementById("cancel").onclick = closePick;
+pick.onclick = (e) => { if (e.target === pick) closePick(); };
+
+connectLive({
+  state: (s) => { state = s; showState(s); if (current && !chooseBtn.dataset.sending) updateChoose(); },
+  products: (data) => {
+    renderMachine(machineEl, data, openPick);
+    if (current) {             // product changed while the dialog was open
+      const s = data.slots[current.code];
+      s.empty ? closePick() : (current = s);
+    }
+  },
+  close: () => {
+    state = { connected: false };
+    showState(state);
+    document.getElementById("statustext").textContent = "Server niet bereikbaar…";
+  },
+});
+</script>
+</body>
+</html>

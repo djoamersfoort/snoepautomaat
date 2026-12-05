@@ -1,0 +1,123 @@
+# Snoepautomaat web interface
+
+A touch screen on the vending machine that shows every slot with its product, price and
+picture. Tapping a product presses its keys on the machine through the Arduino relay
+ladder (`arduino/snoep_keypad`) over USB serial. A password-protected admin portal is
+used to manage the products.
+
+```
+kiosk screen  ──port 8080──┐
+                           ├──>  server/app.py  ──USB serial 115200──>  Arduino  ──>  AP 110 keypad
+admin portal  ──port 80────┘     (login required on port 80)
+```
+
+| Port | What | Who |
+|---|---|---|
+| **8080** | Kiosk: the slot grid in the machine's layout. Only filled slots can be picked. | Shown full screen on the machine, no login |
+| **80** | Admin portal: name, price, picture and *sold out* per slot, plus the raw keypad and serial log | Username + password |
+
+## Install on Ubuntu Server (22.04 / 24.04)
+
+Copy this folder to the machine, plug in the Arduino and a screen, then:
+
+```bash
+sudo ./install.sh
+```
+
+The script:
+
+- installs `python3-aiohttp`, `python3-serial` and `python3-pil` from apt (no pip, no venv)
+- copies `server/` to `/opt/snoep` and runs it as the `snoep` systemd service
+- keeps products, pictures and the login in `/var/lib/snoep`
+- asks you to choose the admin username and password
+- installs **Ubuntu Frame** and **wpe-webkit-mir-kiosk**, which show `http://localhost:8080` full screen at boot
+
+Options: `--no-kiosk` (web server only), `--hide-cursor` (touchscreen without a mouse).
+
+Then open `http://<ip-of-the-machine>` in a browser on your network to manage the products.
+
+Settings are in `/etc/default/snoep` (ports, bind addresses, serial device). Restart after
+editing: `sudo systemctl restart snoep`. Logs: `journalctl -u snoep -f`.
+
+**Change the admin password** (this logs everyone out):
+
+```bash
+sudo snoep-set-password
+```
+
+## Update
+
+```bash
+sudo ./update.sh
+```
+
+- If this folder is a git checkout, it runs `git pull` first. Otherwise, copy the new version
+  over this folder first (scp, rsync or a USB stick).
+- It backs up `/var/lib/snoep` to `/var/backups/snoep/` (keeps the last 10).
+- It reinstalls the code and restarts the service and kiosk. Products, login, settings and
+  screen rotation are kept.
+- `sudo ./update.sh --system` also runs `apt upgrade` and `snap refresh`.
+
+## Screen rotation
+
+```bash
+sudo ./rotate-screen.sh            # menu: try a rotation; it reverts after 15 s unless you confirm
+sudo ./rotate-screen.sh cycle      # show all four for 5 s each
+sudo ./rotate-screen.sh left       # set directly: normal | left | inverted | right
+```
+
+The choice is kept after a reboot. Check touch input after rotating.
+
+## Slots and keys
+
+The layout is fixed in `server/app.py` (`ROWS`):
+
+```
+A1  A3  A5  A7
+B1  B3  B5  B7
+C1  C3  C5  C7
+D1 D2 D3 D4 D5 D6 D7 D8
+E1 E2 E3 E4 E5 E6 E7 E8
+F1  F3  F5  F7
+```
+
+When a customer picks a slot, the server presses the slot code as keys: `A1` presses
+**A** then **1**. If a slot needs a different sequence, set it under *Geavanceerd: toetsen*
+in the slot's editor, for example `2ND E8`. The **Test** button in the editor presses a slot's
+keys straight away, even when the slot is empty.
+
+A slot shows as empty (block icon, can't be tapped) when it has no product name or when
+*Uitverkocht* is ticked. Uploaded pictures are shrunk to 800 px. Transparent PNGs keep
+their transparency.
+
+## Security notes
+
+- The admin portal uses plain HTTP. Use it on a trusted network only.
+- Wrong logins are slowed down and logged in `journalctl -u snoep`. Sessions last 12 hours.
+- The kiosk port can only select filled slots. Raw keys (service menu and so on) can only
+  be sent from the admin portal.
+- To keep the kiosk page off the network, set `SNOEP_HOST=127.0.0.1`.
+
+## API
+
+Kiosk (8080): `GET /api/products`, `GET /api/status`, `POST /api/select {"slot":"A1"}`, `GET /ws`.
+
+Admin (80, needs the session cookie from `/login`):
+
+| | |
+|---|---|
+| `PUT /api/slots/A1` `{"name","price" (cents),"soldout","keys"}` | Update a slot |
+| `POST /api/slots/A1/image` (multipart field `image`) / `DELETE` | Set or remove the picture |
+| `DELETE /api/slots/A1` | Clear the slot |
+| `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys |
+| `POST /api/select`, `GET /api/products`, `GET /api/status`, `GET /ws` | As on the kiosk, plus the serial log |
+
+## Developing without the hardware
+
+```bash
+pip install aiohttp pyserial pillow
+python3 tools/fake_arduino.py                      # prints: Fake Arduino on /dev/ttys012
+python3 server/app.py set-password                 # stored in server/data/
+SNOEP_SERIAL=/dev/ttys012 SNOEP_ADMIN_PORT=8081 python3 server/app.py
+# kiosk: http://localhost:8080   admin: http://localhost:8081
+```
