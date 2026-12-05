@@ -127,6 +127,7 @@ pick.onclick = (e) => { if (e.target === pick) closePick(); };
 
 connectLive({
   display: (d) => applyDisplay(d, { kiosk: true }),
+  ibutton: ibuttonToast,
   state: (s) => { state = s; showState(s); if (current && !chooseBtn.dataset.sending) updateChoose(); },
   products: (data) => {
     renderMachine(machineEl, data, openPick);

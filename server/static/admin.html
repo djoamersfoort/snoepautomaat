@@ -217,6 +217,7 @@ $("test").onclick = async () => {
 
 connectLive({
   display: applyDisplay,
+  ibutton: ibuttonToast,
   state: showState,
   products: (data) => { products = data; renderMachine($("machine"), data, openEditor, true); },
   close: () => { $("statustext").textContent = "Server niet bereikbaar…"; $("dot").className = "dot"; },

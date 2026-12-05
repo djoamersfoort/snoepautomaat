@@ -164,6 +164,7 @@ function showDisplay(d) {
 
 connectLive({
   display: showDisplay,
+  ibutton: ibuttonToast,
   state: showState,
   close: () => { $("statustext").textContent = "Server niet bereikbaar…"; $("dot").className = "dot"; },
 });

@@ -34,6 +34,8 @@ header.top nav a:hover { color: var(--text); }
   transition: transform .2s, opacity .2s; pointer-events: none; max-width: 90vw; text-align: center; z-index: 50; }
 #toast.show { transform: translate(-50%, 0); opacity: 1; }
 #toast.good { background: var(--ok); color: #04210f; }
+#toast.info { background: var(--panel); color: var(--text); border: 2px solid var(--accent);
+  font-weight: 500; font-size: 15px; padding: 9px 16px; }
 
 /* ---- machine layout: 6 rows, 8 columns; 4-slot rows use double-width slots ---- */
 .machine { flex: 1; min-height: 0; display: grid; gap: 10px; padding: 12px;

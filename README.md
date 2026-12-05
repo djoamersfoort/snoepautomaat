@@ -104,6 +104,28 @@ A slot shows as empty (block icon, can't be tapped) when it has no product name 
 *Uitverkocht* is ticked. Uploaded pictures are shrunk to 800 px. Transparent PNGs keep
 their transparency.
 
+## iButton reader
+
+The sketch also reads iButtons (AR0448 reader, green wire on pin 7 with a 4.7k pull-up to
+5V). It needs the **OneWire** library (Arduino IDE → Library Manager → "OneWire").
+
+There is no function for it yet, but every iButton automatically gets a fixed number so
+identities can be tested: the first key ever scanned is **#1**, the next new one **#2**, and
+so on. The same key always gets the same number, also after a restart (stored in
+`/var/lib/snoep/ibuttons.json`, with first/last scan time and scan count). Delete that file
+to start counting from #1 again.
+
+When someone touches an iButton:
+
+- the kiosk shows a small notification at the bottom: "iButton #3 gescand", or
+  "Nieuwe iButton: #4" the first time. It never shows the raw ID.
+- admin pages show the same, plus the raw ID; the Toetsenbord log shows the raw line
+- a bad read shows "iButton niet goed gelezen, probeer opnieuw"
+- the server logs each scan with number and ID in `journalctl -u snoep`
+
+The server works with both the old sketch (prompt `Send keys:`) and the iButton sketch
+(prompt `Send keys (or touch an iButton):`).
+
 ## Security notes
 
 - The admin portal uses plain HTTP. Use it on a trusted network only.
@@ -127,12 +149,19 @@ Admin (80, needs the session cookie from `/login`):
 | `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys |
 | `POST /api/select`, `GET /api/products`, `GET /api/status`, `GET /ws` | As on the kiosk, plus the serial log |
 
+Both WebSockets send `{"type": "ibutton", "ok": true, "number": 3, "new": false, "scans": 7}`
+when an iButton is scanned, or `"ok": false` with an `error` for a bad read. Only the admin
+one includes the raw `id` (`"01 9B 51 21 44 EB 77 78"`).
+
 ## Developing without the hardware
 
 ```bash
 pip install aiohttp pyserial pillow paho-mqtt
-python3 tools/fake_arduino.py                      # prints: Fake Arduino on /dev/ttys012
+python3 tools/fake_arduino.py                      # prints: Fake Arduino on /dev/ttys012 (pid 1234)
 python3 server/app.py set-password                 # stored in server/data/
 SNOEP_SERIAL=/dev/ttys012 SNOEP_ADMIN_PORT=8081 python3 server/app.py
 # kiosk: http://localhost:8080   admin: http://localhost:8081
+
+kill -USR1 1234    # pretend an iButton was touched (3 fake keys, in turn)
+kill -USR2 1234    # pretend a bad iButton read
 ```

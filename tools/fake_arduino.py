@@ -5,10 +5,14 @@
     # prints e.g. "Fake Arduino on /dev/ttys012"
     SNOEP_SERIAL=/dev/ttys012 python3 server/app.py
 
-Prints the same text with the same timing as the real sketch.
+Prints the same text with the same timing as the real sketch (iButton version).
+Simulate the iButton reader with signals:
+    kill -USR1 <pid>    # an iButton is touched (3 fake keys, in turn)
+    kill -USR2 <pid>    # a bad read ("iButton: CRC error (try again)")
 """
 import os
 import pty
+import signal
 import sys
 import time
 import tty
@@ -54,31 +58,48 @@ def parse(fd, line):
     return keys
 
 
+PROMPT = "Send keys (or touch an iButton):"
+
+
+# Three fake keys: family 01 (DS1990A), 6 serial bytes, CRC byte (not a real CRC here).
+FAKE_KEYS = ["01 A3 5F 10 00 00 00 7C", "01 22 9B 4E 01 00 00 D1", "01 F0 0D CA 02 00 00 3E"]
+_scans = 0
+
+
+def ibutton_id():
+    global _scans
+    key = FAKE_KEYS[_scans % len(FAKE_KEYS)]
+    _scans += 1
+    return key
+
+
 def main():
     master, slave = pty.openpty()
     tty.setraw(slave)
-    print(f"Fake Arduino on {os.ttyname(slave)}", flush=True)
+    print(f"Fake Arduino on {os.ttyname(slave)} (pid {os.getpid()})", flush=True)
+    signal.signal(signal.SIGUSR1, lambda *_: out(master, f"iButton: {ibutton_id()}"))
+    signal.signal(signal.SIGUSR2, lambda *_: out(master, "iButton: CRC error (try again)"))
     help_text(master)
+    out(master, PROMPT)
     buf = b""
     while True:
-        out(master, "Send keys:")
         while b"\n" not in buf:
             buf += os.read(master, 1024)
         raw, buf = buf.split(b"\n", 1)
         line = raw.decode(errors="replace").upper().strip()
         if not line:
-            continue
+            continue  # like the sketch: no new prompt for an empty line
         if line in ("HELP", "?"):
             help_text(master)
-            continue
-        keys = parse(master, line)
-        if keys is None:
-            continue
-        out(master, f"> {line}")
-        for k in keys:
-            out(master, f"  press {k}  ({KOHM[k]}k)")
-            time.sleep(0.54)
-        out(master, "done, back to standby (63k)")
+        else:
+            keys = parse(master, line)
+            if keys is not None:
+                out(master, f"> {line}")
+                for k in keys:
+                    out(master, f"  press {k}  ({KOHM[k]}k)")
+                    time.sleep(0.54)
+                out(master, "done, back to standby (63k)")
+        out(master, PROMPT)
 
 
 if __name__ == "__main__":

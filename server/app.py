@@ -45,6 +45,7 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import signal
 import sys
@@ -77,7 +78,9 @@ ALIASES = {
     "STEP1": "G", "STEP2": "H", "CLEAR": "J", "SERVICE": "K", "2ND": "10",
 }
 MAX_KEYS = 32
-PROMPT = "Send keys:"
+# Old sketch: "Send keys:"   iButton sketch: "Send keys (or touch an iButton):"
+PROMPT_PREFIX = "Send keys"
+IBUTTON_RE = re.compile(r"^iButton:\s*((?:[0-9A-Fa-f]{2}\s*){8})$")
 SECONDS_PER_KEY = 0.2 + 0.3 + 0.04  # PRESS_MS + GAP_MS + 2 * SETTLE_MS
 RESET_GRACE_S = 4.0  # Arduino resets when the port opens; wait this long at most for the prompt
 MAX_QUEUE = 5
@@ -159,6 +162,7 @@ class Machine:
         self.waiter: tuple[asyncio.Future, list[str]] | None = None
         self.history: deque[dict] = deque(maxlen=400)
         self.sockets: dict[web.WebSocketResponse, bool] = {}  # ws -> is admin
+        self.ibuttons: IButtons | None = None  # numbers per iButton, set in serve()
         self._stop = threading.Event()
 
     # -- lifecycle --
@@ -247,15 +251,38 @@ class Machine:
         self.broadcast(ev, admin_only=True)
 
     def _on_line(self, text: str) -> None:
-        if text.strip() == PROMPT:
+        stripped = text.strip()
+        if stripped.startswith(PROMPT_PREFIX) and stripped.endswith(":"):
             if not self.ready:
                 self._set_state(dict(ready=True))
             if self.waiter and not self.waiter[0].done():
                 self.waiter[0].set_result(None)
             return  # the prompt is noise in the log
+        if stripped.startswith("iButton:"):
+            # Can arrive at any time, also between sending a command and its answer,
+            # so it never counts as command output.
+            self._event("rx", text)
+            self._on_ibutton(stripped)
+            return
         if self.waiter:
             self.waiter[1].append(text)
         self._event("rx", text)
+
+    def _on_ibutton(self, line: str) -> None:
+        m = IBUTTON_RE.match(line)
+        if m:
+            ib_id = " ".join(re.findall(r"[0-9A-Fa-f]{2}", m.group(1))).upper()
+            ev = {"type": "ibutton", "ok": True, "id": ib_id, "t": time.time()}
+            if self.ibuttons:
+                ev.update(self.ibuttons.identify(ib_id))
+            log.info("iButton scanned: #%s %s%s", ev.get("number", "?"), ib_id,
+                     " (new)" if ev.get("new") else "")
+        else:  # "iButton: CRC error (try again)" or anything unexpected
+            log.info("iButton read error: %s", line)
+            ev = {"type": "ibutton", "ok": False, "error": line.split(":", 1)[1].strip(), "t": time.time()}
+        # Kiosk only gets the number, not the raw id: that is a personal key.
+        self.broadcast(ev, admin_only=True)
+        self.broadcast({k: v for k, v in ev.items() if k != "id"}, kiosk_only=True)
 
     def _on_disconnect(self, port: str) -> None:
         self._set_state(dict(connected=False, ready=False))
@@ -263,9 +290,9 @@ class Machine:
         if self.waiter and not self.waiter[0].done():
             self.waiter[0].set_exception(CommandError("Arduino disconnected", 503))
 
-    def broadcast(self, msg: dict, admin_only: bool = False) -> None:
+    def broadcast(self, msg: dict, admin_only: bool = False, kiosk_only: bool = False) -> None:
         for ws, is_admin in list(self.sockets.items()):
-            if is_admin or not admin_only:
+            if (is_admin and not kiosk_only) or (not is_admin and not admin_only):
                 asyncio.ensure_future(self._safe_send(ws, msg))
 
     async def _safe_send(self, ws: web.WebSocketResponse, msg: dict) -> None:
@@ -317,6 +344,40 @@ class Machine:
         finally:
             if waiting:  # cancelled (client went away) before reaching the Arduino
                 self._set_state(dict(queued=self.queued - 1))
+
+
+# ---- iButtons -------------------------------------------------------------------
+class IButtons:
+    """Gives every iButton a fixed number (#1, #2, ...) in order of first scan.
+
+    Stored in <data>/ibuttons.json so the numbers survive restarts. For testing
+    identities; nothing is linked to them yet.
+    """
+
+    def __init__(self, data_dir: Path):
+        self.path = data_dir / "ibuttons.json"
+        self.data = {"next": 1, "keys": {}}
+        try:
+            self.data.update(json.loads(self.path.read_text()))
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError) as e:
+            log.error("Cannot read %s: %s (starting a new list)", self.path, e)
+
+    def identify(self, ib_id: str) -> dict:
+        now = time.time()
+        key = self.data["keys"].get(ib_id)
+        new = key is None
+        if new:
+            key = {"number": self.data["next"], "first_seen": now, "scans": 0}
+            self.data["keys"][ib_id] = key
+            self.data["next"] += 1
+        key["scans"] += 1
+        key["last_seen"] = now
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2))
+        tmp.replace(self.path)
+        return {"number": key["number"], "new": new, "scans": key["scans"]}
 
 
 # ---- products -------------------------------------------------------------------
@@ -835,6 +896,7 @@ async def serve(args: argparse.Namespace) -> None:
     loop = asyncio.get_running_loop()
     data = Path(args.data)
     machine = Machine(args.serial, args.baud)
+    machine.ibuttons = IButtons(data)
     store = Store(data)
     disp = Display(data, machine)
     auth = Auth(data / "admin.json")

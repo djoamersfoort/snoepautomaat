@@ -71,12 +71,23 @@ function renderMachine(container, data, onClick, admin = false) {
 }
 
 let toastTimer;
-function toast(msg, good = false) {
+// kind: false = error (red), true / "good" = green, "info" = neutral
+function toast(msg, kind = false) {
   const t = document.getElementById("toast");
   t.textContent = msg;
-  t.className = "show" + (good ? " good" : "");
+  t.className = "show" + (kind === true || kind === "good" ? " good" : kind === "info" ? " info" : "");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.className = ""), 3000);
+}
+
+// iButton scanned on the reader. No function yet: show which one (#number) so
+// identities can be tested. Admin pages also get the raw id.
+function ibuttonToast(ev) {
+  if (!ev.ok) return toast("iButton niet goed gelezen, probeer opnieuw", "info");
+  const who = ev.number ? `#${ev.number}` : "";
+  let msg = ev.new ? `Nieuwe iButton: ${who}` : `iButton ${who} gescand`;
+  if (ev.id) msg += ` (${ev.id})`;
+  toast(msg.replace(/\s+/g, " "), "info");
 }
 
 function statusText(s) {

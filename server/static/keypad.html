@@ -72,6 +72,7 @@
   #log .sys { color: var(--muted); font-style: italic; }
   #log .err { color: var(--err); }
   #log .ok { color: var(--ok); }
+  #log .ib { color: var(--accent); }
   #log time { color: #555c68; margin-right: 8px; }
   form { display: flex; gap: 8px; padding: 8px; border-top: 1px solid #2a2e36; }
   form input { flex: 1; min-width: 0; background: #0f1115; color: var(--text); border: 1px solid #2f343d;
@@ -210,6 +211,7 @@ function addLog(ev) {
   let cls = ev.kind;
   if (ev.kind === "rx" && /^done/.test(ev.text)) cls = "ok";
   if (ev.kind === "rx" && /^(Unknown|Too many)/.test(ev.text)) cls = "err";
+  if (ev.kind === "rx" && /^iButton:/.test(ev.text)) cls = /error/i.test(ev.text) ? "err" : "ib";
   div.className = cls;
   const t = new Date((ev.t || Date.now() / 1000) * 1000).toLocaleTimeString("nl-NL");
   div.innerHTML = `<time>${t}</time>`;

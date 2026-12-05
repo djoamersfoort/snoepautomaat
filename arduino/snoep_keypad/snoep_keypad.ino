@@ -1,8 +1,15 @@
-// AP 110 membrane keypad emulator
+#include <OneWire.h>
+
+// AP 110 membrane keypad emulator + iButton reader
 // Ladder (all relays NO, each shorts its own resistor): 3k, 6k, 12k, 24k, 18k
 // All relays off = 63k standby, also when the Arduino is unpowered.
 const int pins[5] = {6, 5, 4, 3, 2};   // K1..K5 = 3k, 6k, 12k, 24k, 18k
 const int IDLE_KOHM = 63;
+
+const int IBUTTON_PIN = 7;             // AR0448 Green wire (with 4.7k pull-up to 5V)
+OneWire ibutton(IBUTTON_PIN);
+const unsigned long IBUTTON_COOLDOWN_MS = 1500;
+unsigned long lastIButtonMs = 0;
 
 const unsigned long PRESS_MS  = 200;       // how long a button is held
 const unsigned long GAP_MS    = 300;       // standby time between presses
@@ -42,6 +49,34 @@ void pressKey(int kohm, const char *label) {
   delay(PRESS_MS);
   applyResistance(IDLE_KOHM);
   delay(GAP_MS);
+}
+
+// ---------- iButton ----------
+void checkIButton() {
+  if (millis() - lastIButtonMs < IBUTTON_COOLDOWN_MS) return;
+
+  byte addr[8];
+  if (!ibutton.search(addr)) {
+    ibutton.reset_search();
+    return;
+  }
+
+  if (OneWire::crc8(addr, 7) != addr[7]) {
+    Serial.println("iButton: CRC error (try again)");
+    ibutton.reset_search();
+    return;
+  }
+
+  Serial.print("iButton: ");
+  for (int i = 0; i < 8; i++) {
+    if (addr[i] < 0x10) Serial.print('0');
+    Serial.print(addr[i], HEX);
+    if (i < 7) Serial.print(' ');
+  }
+  Serial.println();
+
+  lastIButtonMs = millis();
+  ibutton.reset_search();
 }
 
 // ---------- parsing ----------
@@ -116,21 +151,24 @@ void setup() {
   Serial.begin(115200);
   Serial.setTimeout(100);
   printHelp();
+  Serial.println("Send keys (or touch an iButton):");
 }
 
 void loop() {
-  Serial.println("Send keys:");
-  while (Serial.available() == 0) {}
+  checkIButton();
 
-  String line = Serial.readStringUntil('\n');
-  line.toUpperCase();
-  line.trim();
-  if (line.length() == 0) return;
-  if (line == "HELP" || line == "?") { printHelp(); return; }
-
-  if (parseLine(line)) {
-    Serial.print("> "); Serial.println(line);
-    for (int k = 0; k < keyCount; k++) pressKey(keyKohm[k], keyLabel[k]);
-    Serial.println("done, back to standby (63k)");
+  if (Serial.available() > 0) {
+    String line = Serial.readStringUntil('\n');
+    line.toUpperCase();
+    line.trim();
+    if (line.length() == 0) return;
+    if (line == "HELP" || line == "?") {
+      printHelp();
+    } else if (parseLine(line)) {
+      Serial.print("> "); Serial.println(line);
+      for (int k = 0; k < keyCount; k++) pressKey(keyKohm[k], keyLabel[k]);
+      Serial.println("done, back to standby (63k)");
+    }
+    Serial.println("Send keys (or touch an iButton):");
   }
 }
