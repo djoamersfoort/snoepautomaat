@@ -1,0 +1,17 @@
+/* Themes, picked by the server from the space state (or forced in Beheer > Scherm).
+   body[data-theme] beats :root, so these override the defaults in every page. */
+
+body[data-theme="djo"] {          /* blue */
+  --bg: #0a1222; --panel: #111d35; --panel-2: #152440; --key: #1c2f52; --key-hi: #263d68;
+  --line: #22385d; --muted: #8fa4c6; --accent: #3d9bff; --accent-text: #03142e;
+  --empty: #0d1628;
+}
+body[data-theme="bitlair"] {      /* orange, Bitlair logo colour */
+  --bg: #121010; --panel: #1d1817; --panel-2: #241e1c; --key: #302825; --key-hi: #3e3330;
+  --line: #3b2f2a; --muted: #a8968f; --accent: #fc5d1d; --accent-text: #1c0700;
+  --empty: #171312;
+}
+body[data-theme] { transition: background-color .4s; }
+
+img.logo { display: block; height: 32px; width: auto; flex: none; }
+img.logo:not([src]) { display: none; }

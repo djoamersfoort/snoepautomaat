@@ -22,9 +22,11 @@ function el(tag, cls, text) {
  * admin=true: every slot can be clicked; sold-out slots keep their picture under the icon.
  */
 function renderMachine(container, data, onClick, admin = false) {
+  const oldLong = container.querySelector(".row.long");
+  const keepScroll = oldLong ? oldLong.scrollLeft : 0;   // survive product updates
   container.textContent = "";
   for (const row of data.rows) {
-    const rowEl = el("div", "row");
+    const rowEl = el("div", "row" + (row.slots.length > 4 ? " long" : ""));
     const wide = row.slots.length <= 4;
     for (const code of row.slots) {
       const s = data.slots[code];
@@ -64,6 +66,14 @@ function renderMachine(container, data, onClick, admin = false) {
       rowEl.append(b);
     }
     container.append(rowEl);
+  }
+  // Scroll the long rows (D and E) together so D1 stays above E1, like on the machine.
+  const longRows = [...container.querySelectorAll(".row.long")];
+  for (const r of longRows) {
+    r.scrollLeft = keepScroll;
+    r.addEventListener("scroll", () => {
+      for (const o of longRows) if (o !== r && o.scrollLeft !== r.scrollLeft) o.scrollLeft = r.scrollLeft;
+    }, { passive: true });
   }
 }
 

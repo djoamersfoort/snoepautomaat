@@ -18,7 +18,7 @@ APP_USER=snoep
 CONFIG=/etc/default/snoep
 UNIT=/etc/systemd/system/snoep.service
 PW_TOOL=/usr/local/bin/snoep-set-password
-PACKAGES=(python3 python3-aiohttp python3-serial python3-pil curl)
+PACKAGES=(python3 python3-aiohttp python3-serial python3-pil python3-paho-mqtt curl)
 KIOSK=1
 HIDE_CURSOR=0
 UPDATE=0
@@ -47,9 +47,9 @@ fi
 
 # ---------------------------------------------------------------- packages
 if dpkg -s "${PACKAGES[@]}" &>/dev/null; then
-  step "Python packages already installed"
+  step "Packages already installed"
 else
-  step "Installing Python packages"
+  step "Installing packages"
   apt-get update
   apt-get install -y "${PACKAGES[@]}"
 fi
@@ -96,6 +96,7 @@ grep -q '^SNOEP_ADMIN_PORT=' "$CONFIG" || cat >> "$CONFIG" <<'EOF'
 SNOEP_ADMIN_HOST=0.0.0.0
 SNOEP_ADMIN_PORT=80
 EOF
+grep -q '^SNOEP_MQTT=' "$CONFIG" || printf '\n# MQTT broker for the space state (blue DJO / orange Bitlair theme). Empty = off.\nSNOEP_MQTT=mqtt.bitlair.nl\n' >> "$CONFIG"
 grep -q '^SNOEP_DATA=' "$CONFIG" || printf '\n# Products, pictures and admin login.\nSNOEP_DATA=%s\n' "$DATA_DIR" >> "$CONFIG"
 # shellcheck disable=SC1090
 source "$CONFIG"

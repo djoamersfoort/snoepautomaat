@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Snoepautomaat · Inloggen</title>
 <link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/theme.css">
 <style>
   body { align-items: center; justify-content: center; }
   form { background: var(--panel); border-radius: 18px; padding: 28px; width: min(360px, 92vw); display: flex; flex-direction: column; gap: 6px; }
@@ -19,6 +20,7 @@
 </head>
 <body>
 <form method="post" action="/login">
+  <img class="logo" alt="" style="height: 44px; margin-bottom: 14px">
   <h1>Snoepautomaat beheer</h1>
   <div class="err" id="err"></div>
   <label for="u">Gebruikersnaam</label>
@@ -27,7 +29,9 @@
   <input id="p" name="password" type="password" autocomplete="current-password" required>
   <button class="btn primary">Inloggen</button>
 </form>
+<script src="/static/theme.js"></script>
 <script>
+loadDisplay();
 const e = new URLSearchParams(location.search).get("error");
 const box = document.getElementById("err");
 if (e === "nouser") box.innerHTML = "Er is nog geen wachtwoord ingesteld. Voer op de server uit: <code>sudo snoep-set-password</code>";

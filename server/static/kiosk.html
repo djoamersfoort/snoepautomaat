@@ -5,18 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Snoepautomaat</title>
 <link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/theme.css">
 <style>
-  body { user-select: none; -webkit-user-select: none; }
+  /* --pad-left: part of the screen that is hidden behind the machine's frame (Beheer > Scherm). */
+  :root { --pad-left: 0px; }
+  html { background: #000; }
+  body { user-select: none; -webkit-user-select: none; margin-left: var(--pad-left); }
   header.top h1 { font-size: clamp(18px, 3vmin, 28px); }
+  header.top img.logo { height: clamp(28px, 4.5vmin, 52px); }
+  #toast { left: calc(50% + var(--pad-left) / 2); }
 
-  #pick { position: fixed; inset: 0; background: #000b; display: none; align-items: center; justify-content: center; z-index: 20; padding: 5vmin; }
+  #pick { position: fixed; inset: 0; left: var(--pad-left); background: #000b; display: none; align-items: center; justify-content: center; z-index: 20; padding: 5vmin; }
   #pick.open { display: flex; }
   .card { background: var(--panel); border-radius: 22px; width: min(560px, 100%); padding: 24px;
     display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
   .card .bigpic { width: 100%; height: min(42vh, 360px); display: flex; align-items: center; justify-content: center; }
   .card .bigpic img { max-width: 100%; max-height: 100%; object-fit: contain; }
   .card .bigpic .placeholder { font-size: 120px; font-weight: 800; color: #4a515d; }
-  .card h2 { margin: 6px 0 0; font-size: clamp(24px, 4.5vmin, 40px); }
+  .card h2 { margin: 6px 0 0; font-size: clamp(24px, 4.5vmin, 40px); max-width: 100%; overflow-wrap: anywhere; }
   .card .meta { display: flex; gap: 16px; align-items: baseline; }
   .card .bigprice { font-size: clamp(28px, 5vmin, 44px); font-weight: 800; color: var(--accent); }
   .card .bigcode { font: 800 clamp(20px, 3.5vmin, 30px) ui-monospace, Menlo, monospace; color: var(--muted); }
@@ -27,6 +33,7 @@
 </head>
 <body>
 <header class="top">
+  <img class="logo" alt="">
   <h1>De Snoepwinkel</h1>
   <span class="spacer"></span>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
@@ -49,6 +56,7 @@
 <div id="toast"></div>
 
 <script src="/static/slots.js"></script>
+<script src="/static/theme.js"></script>
 <script>
 const machineEl = document.getElementById("machine");
 const pick = document.getElementById("pick");
@@ -63,7 +71,8 @@ function openPick(s) {
   pic.textContent = "";
   if (s.image) { const img = el("img"); img.src = s.image; img.alt = ""; pic.append(img); }
   else pic.append(el("span", "placeholder", s.name.slice(0, 1).toUpperCase()));
-  document.getElementById("pickname").textContent = s.name;
+  const nameEl = document.getElementById("pickname");
+  nameEl.textContent = s.name;
   document.getElementById("pickprice").textContent = formatPrice(s.price);
   document.getElementById("pickcode").textContent = s.code;
   updateChoose();
@@ -114,6 +123,7 @@ document.getElementById("cancel").onclick = closePick;
 pick.onclick = (e) => { if (e.target === pick) closePick(); };
 
 connectLive({
+  display: (d) => applyDisplay(d, { kiosk: true }),
   state: (s) => { state = s; showState(s); if (current && !chooseBtn.dataset.sending) updateChoose(); },
   products: (data) => {
     renderMachine(machineEl, data, openPick);

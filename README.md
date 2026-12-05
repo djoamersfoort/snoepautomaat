@@ -14,7 +14,7 @@ admin portal  ──port 80────┘     (login required on port 80)
 | Port | What | Who |
 |---|---|---|
 | **8080** | Kiosk: the slot grid in the machine's layout. Only filled slots can be picked. | Shown full screen on the machine, no login |
-| **80** | Admin portal: name, price, picture and *sold out* per slot, plus the raw keypad and serial log | Username + password |
+| **80** | Admin portal: name, price, picture and *sold out* per slot, screen settings, plus the raw keypad and serial log | Username + password |
 
 ## Install on Ubuntu Server (22.04 / 24.04)
 
@@ -26,7 +26,7 @@ sudo ./install.sh
 
 The script:
 
-- installs `python3-aiohttp`, `python3-serial` and `python3-pil` from apt (no pip, no venv)
+- installs `python3-aiohttp`, `python3-serial`, `python3-pil` and `python3-paho-mqtt` from apt (no pip, no venv)
 - copies `server/` to `/opt/snoep` and runs it as the `snoep` systemd service
 - keeps products, pictures and the login in `/var/lib/snoep`
 - asks you to choose the admin username and password
@@ -57,6 +57,20 @@ sudo ./update.sh
 - It reinstalls the code and restarts the service and kiosk. Products, login, settings and
   screen rotation are kept.
 - `sudo ./update.sh --system` also runs `apt upgrade` and `snap refresh`.
+
+## Screen settings (Beheer → Scherm)
+
+- **Thema:** *Automatisch* uses the blue DJO theme and logo while the DJO space state
+  (`bitlair/state/djo` on `mqtt.bitlair.nl`) is `open`, and the orange Bitlair theme and logo
+  otherwise. You can also force DJO or Bitlair. The page shows the current space state. The
+  broker is set with `SNOEP_MQTT` in `/etc/default/snoep`; leave it empty to turn MQTT off.
+- **Marge links:** pixels on the left of the kiosk that are hidden behind the machine's frame.
+  The screen updates while you slide.
+- **Breedte vakken in rij D en E:** minimum width of the slots in the two 8-slot rows. When
+  the screen is too narrow for that, rows D and E can be swiped sideways. They scroll
+  together, so D1 stays above E1.
+
+Settings are stored in `/var/lib/snoep/settings.json`.
 
 ## Screen rotation
 
@@ -100,7 +114,7 @@ their transparency.
 
 ## API
 
-Kiosk (8080): `GET /api/products`, `GET /api/status`, `POST /api/select {"slot":"A1"}`, `GET /ws`.
+Kiosk (8080): `GET /api/products`, `GET /api/status`, `GET /api/display`, `POST /api/select {"slot":"A1"}`, `GET /ws`.
 
 Admin (80, needs the session cookie from `/login`):
 
@@ -109,13 +123,14 @@ Admin (80, needs the session cookie from `/login`):
 | `PUT /api/slots/A1` `{"name","price" (cents),"soldout","keys"}` | Update a slot |
 | `POST /api/slots/A1/image` (multipart field `image`) / `DELETE` | Set or remove the picture |
 | `DELETE /api/slots/A1` | Clear the slot |
+| `PUT /api/settings` `{"theme": "auto"\|"djo"\|"bitlair", "padding_left", "slot_min_width"}` | Screen settings |
 | `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys |
 | `POST /api/select`, `GET /api/products`, `GET /api/status`, `GET /ws` | As on the kiosk, plus the serial log |
 
 ## Developing without the hardware
 
 ```bash
-pip install aiohttp pyserial pillow
+pip install aiohttp pyserial pillow paho-mqtt
 python3 tools/fake_arduino.py                      # prints: Fake Arduino on /dev/ttys012
 python3 server/app.py set-password                 # stored in server/data/
 SNOEP_SERIAL=/dev/ttys012 SNOEP_ADMIN_PORT=8081 python3 server/app.py

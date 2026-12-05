@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snoepautomaat · Scherm</title>
+<link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+  main { flex: 1; overflow-y: auto; padding: 20px 16px 40px; }
+  section { background: var(--panel); border-radius: 18px; padding: 20px 22px; max-width: 720px; margin: 0 auto 16px; }
+  h2 { margin: 0 0 6px; font-size: 19px; }
+  p.help { margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.45; }
+
+  .themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .themes label { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    min-height: 92px; padding: 12px; border-radius: 14px; border: 2px solid var(--line); background: var(--panel-2);
+    cursor: pointer; font-weight: 600; text-align: center; }
+  .themes input { position: absolute; opacity: 0; pointer-events: none; }
+  .themes label:has(input:checked) { border-color: var(--accent); }
+  .themes img { height: 30px; }
+  .themes .swatch { width: 30px; height: 30px; border-radius: 50%; }
+  .spacestate { margin-top: 14px; font-size: 14px; color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; }
+  .spacestate b { color: var(--text); }
+  .pill { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .pill.open { background: #183d27; color: var(--ok); }
+  .pill.closed { background: #3a1d1d; color: var(--err); }
+  .pill.unknown { background: var(--key); color: var(--muted); }
+
+  .slider { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .slider input[type=range] { flex: 1; min-width: 180px; accent-color: var(--accent); height: 28px; }
+  .slider input[type=number] { width: 90px; background: #0f1115; color: var(--text); border: 1px solid #343a44;
+    border-radius: 10px; padding: 9px 10px; font: 16px system-ui, sans-serif; }
+  .slider .btn { padding: 9px 12px; min-width: 46px; }
+  .unit { color: var(--muted); }
+  .saved { color: var(--muted); font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .saved.err { color: var(--err); }
+</style>
+</head>
+<body>
+<header class="top">
+  <img class="logo" alt="">
+  <h1>Snoepautomaat</h1>
+  <nav>
+    <a href="/">Producten</a>
+    <a href="/keypad">Toetsenbord</a>
+    <a href="/screen" class="active">Scherm</a>
+  </nav>
+  <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
+  <a class="btn" href="/logout">Uitloggen</a>
+</header>
+
+<main>
+  <section>
+    <h2>Thema</h2>
+    <p class="help">Automatisch: blauw (DJO) als de DJO-spacestate open is, anders oranje (Bitlair).
+      De spacestate komt van de Bitlair MQTT-server.</p>
+    <div class="themes" id="themes">
+      <label><input type="radio" name="theme" value="auto">
+        <span class="swatch" style="background: linear-gradient(90deg, #3d9bff 50%, #fc5d1d 50%)"></span>Automatisch</label>
+      <label><input type="radio" name="theme" value="djo">
+        <img src="/static/logos/djo.png" alt="">DJO (blauw)</label>
+      <label><input type="radio" name="theme" value="bitlair">
+        <img src="/static/logos/bitlair.svg" alt="">Bitlair (oranje)</label>
+    </div>
+    <div class="spacestate" id="spacestate"></div>
+  </section>
+
+  <section>
+    <h2>Marge links</h2>
+    <p class="help">Een deel van het scherm valt achter de rand van de automaat. Verschuif tot de
+      linkerrand van de vakken op het scherm net zichtbaar is. Het scherm past zich direct aan.</p>
+    <div class="slider" data-key="padding_left" data-min="0" data-max="2000" data-range-max="600"></div>
+    <div class="saved" id="saved-padding_left"></div>
+  </section>
+
+  <section>
+    <h2>Breedte vakken in rij D en E</h2>
+    <p class="help">Rij D en E hebben 8 vakken. Is het scherm te smal om ze allemaal met deze
+      minimale breedte te tonen, dan kun je die rijen opzij vegen.</p>
+    <div class="slider" data-key="slot_min_width" data-min="40" data-max="800" data-range-max="400"></div>
+    <div class="saved" id="saved-slot_min_width"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script src="/static/slots.js"></script>
+<script src="/static/theme.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+let saveTimers = {};
+let editingUntil = {};   // don't let our own broadcasts fight the slider while dragging
+
+async function save(changes, key) {
+  const msg = $(`saved-${key}`);
+  try {
+    const res = await fetch("/api/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+    });
+    if (res.status === 401) { location.href = "/login"; return; }
+    const data = await res.json();
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+    if (msg) { msg.className = "saved"; msg.textContent = "Opgeslagen"; }
+  } catch (e) {
+    if (msg) { msg.className = "saved err"; msg.textContent = e.message; }
+    else toast(e.message);
+  }
+}
+
+// Build a slider + number box + step buttons for each numeric setting.
+const sliders = {};
+for (const box of document.querySelectorAll(".slider")) {
+  const key = box.dataset.key, min = +box.dataset.min, max = +box.dataset.max;
+  box.innerHTML = `
+    <button class="btn" type="button" data-step="-10">−10</button>
+    <button class="btn" type="button" data-step="-1">−1</button>
+    <input type="range" min="${min}" max="${box.dataset.rangeMax}" step="1">
+    <button class="btn" type="button" data-step="1">+1</button>
+    <button class="btn" type="button" data-step="10">+10</button>
+    <input type="number" min="${min}" max="${max}" step="1"><span class="unit">px</span>`;
+  const range = box.querySelector("input[type=range]"), num = box.querySelector("input[type=number]");
+  const set = (v, push) => {
+    v = Math.max(min, Math.min(max, Math.round(+v || 0)));
+    range.value = v;
+    num.value = v;
+    if (push) {
+      editingUntil[key] = Date.now() + 800;
+      $(`saved-${key}`).textContent = "…";
+      clearTimeout(saveTimers[key]);
+      saveTimers[key] = setTimeout(() => save({ [key]: v }, key), 120);
+    }
+  };
+  range.oninput = () => set(range.value, true);
+  num.oninput = () => { if (num.value !== "") set(num.value, true); };
+  box.querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => set(+num.value + +b.dataset.step, true)));
+  sliders[key] = set;
+}
+
+for (const r of document.querySelectorAll("input[name=theme]")) {
+  r.onchange = () => save({ theme: r.value }, "theme");
+}
+
+function stateLabel(v) {
+  if (v == null) return '<span class="pill unknown">onbekend</span>';
+  const open = ["open", "true", "1", "on"].includes(v.trim().toLowerCase());
+  return `<span class="pill ${open ? "open" : "closed"}">${open ? "open" : "dicht"}</span>`;
+}
+
+function showDisplay(d) {
+  applyDisplay(d);
+  for (const key of Object.keys(sliders)) {
+    if (!(Date.now() < (editingUntil[key] || 0))) sliders[key](d[key], false);
+  }
+  const r = document.querySelector(`input[name=theme][value="${d.theme_setting}"]`);
+  if (r) r.checked = true;
+  const mqtt = d.mqtt === null ? "MQTT niet geïnstalleerd" : d.mqtt ? "MQTT verbonden" : "MQTT niet verbonden";
+  $("spacestate").innerHTML =
+    `<span><b>Bitlair</b> ${stateLabel(d.space.bitlair)}</span>` +
+    `<span><b>DJO</b> ${stateLabel(d.space.djo)}</span>` +
+    `<span>${mqtt}</span>` +
+    `<span>Nu: <b>${THEME_NAMES[d.theme]}</b></span>`;
+}
+
+connectLive({
+  display: showDisplay,
+  state: showState,
+  close: () => { $("statustext").textContent = "Server niet bereikbaar…"; $("dot").className = "dot"; },
+});
+</script>
+</body>
+</html>

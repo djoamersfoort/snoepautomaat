@@ -4,11 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Snoepautomaat · Toetsenbord</title>
+<link rel="stylesheet" href="/static/theme.css">
 <style>
   :root {
     --bg: #111317; --panel: #1b1e24; --key: #2a2f38; --key-hi: #363c47;
     --text: #eef0f3; --muted: #8b93a1; --accent: #ffb020; --ok: #3ccf7a; --err: #ff5d5d;
-    --radius: 14px;
+    --radius: 14px; --accent-text: #1b1300;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
@@ -17,6 +18,7 @@
     touch-action: manipulation; overflow: hidden; }
 
   header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); }
+  header img.logo { height: 32px; }
   header h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: .02em; }
   header nav { display: flex; gap: 4px; flex: 1; }
   header nav a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 8px; font-weight: 600; }
@@ -57,8 +59,8 @@
   button.key:active, button.key.flash { background: var(--key-hi); transform: translateY(2px); box-shadow: 0 1px 0 #0006; }
   button.key.num { background: #303744; }
   button.key.action { font-size: clamp(16px, 3vmin, 26px); }
-  button.key.send { background: var(--accent); color: #1b1300; grid-column: span 3; }
-  button.key.send:active { background: #ffc451; }
+  button.key.send { background: var(--accent); color: var(--accent-text); grid-column: span 3; }
+  button.key.send:active { filter: brightness(1.15); }
   button.key.send:disabled { opacity: .4; }
   button.key.danger { color: var(--err); }
 
@@ -85,8 +87,9 @@
 </head>
 <body>
 <header>
+  <img class="logo" alt="">
   <h1>Snoepautomaat</h1>
-  <nav><a href="/">Producten</a><a href="/keypad" class="active">Toetsenbord</a></nav>
+  <nav><a href="/">Producten</a><a href="/keypad" class="active">Toetsenbord</a><a href="/screen">Scherm</a></nav>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
 </header>
 
@@ -112,6 +115,7 @@
 
 <div id="toast"></div>
 
+<script src="/static/theme.js"></script>
 <script>
 // Keypad layout. Letters carry the function name the Arduino sketch also accepts.
 const LETTER_FN = { A: "UP", B: "DOWN", C: "INSERT", D: "DELETE", E: "", F: "DOW",
@@ -241,6 +245,7 @@ function connect() {
   ws.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     if (ev.type === "state") setState(ev);
+    else if (ev.type === "display") applyDisplay(ev);
     else if (ev.type === "history") { logEl.textContent = ""; ev.lines.forEach(addLog); requestAnimationFrame(() => (logEl.scrollTop = logEl.scrollHeight)); }
     else if (ev.type === "line") addLog(ev);
   };

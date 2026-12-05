@@ -25,6 +25,11 @@ Settings (command line flag or environment variable):
   --serial      SNOEP_SERIAL      default "auto" (first /dev/serial/by-id/*, ttyACM*, ttyUSB*)
   --baud        SNOEP_BAUD        default 115200
   --data        SNOEP_DATA        products, pictures and login, default ./data
+  --mqtt        SNOEP_MQTT        MQTT broker for the space state, default mqtt.bitlair.nl ("" = off)
+
+Theme: blue DJO theme while the DJO space state is open, orange Bitlair theme
+otherwise. Can be forced in the admin portal (Scherm), where the kiosk's left
+padding is also set.
 
 Set the admin login with:  app.py set-password
 """
@@ -55,6 +60,11 @@ try:
     from PIL import Image, ImageOps
 except ImportError:  # pictures are then stored as uploaded
     Image = None
+
+try:
+    import paho.mqtt.client as mqtt
+except ImportError:  # no space state; theme stays as set in the admin portal
+    mqtt = None
 
 log = logging.getLogger("snoep")
 
@@ -87,6 +97,13 @@ IMAGE_MAX_PX = 800
 UPLOAD_MAX_BYTES = 15 * 1024 * 1024
 SESSION_S = 12 * 3600
 COOKIE = "snoep_session"
+
+# Space state from Bitlair's MQTT broker -> kiosk theme.
+MQTT_TOPICS = {"bitlair/state": "bitlair", "bitlair/state/djo": "djo"}
+THEMES = ("djo", "bitlair")
+THEME_SETTINGS = ("auto",) + THEMES
+MAX_PADDING = 2000
+SLOT_MIN_RANGE = (40, 800)
 
 
 def parse_keys(token: str) -> list[str]:
@@ -421,6 +438,125 @@ class Store:
         return self.slot(code)
 
 
+# ---- display settings + space state -----------------------------------------------
+def is_open(state: str | None) -> bool:
+    return (state or "").strip().lower() in ("open", "true", "1", "on")
+
+
+class Display:
+    """Kiosk screen settings (<data>/settings.json) and the space state from MQTT.
+
+    Theme "auto": DJO (blue) while bitlair/state/djo is open, else Bitlair (orange).
+    """
+
+    def __init__(self, data_dir: Path, machine: Machine):
+        self.path = data_dir / "settings.json"
+        self.machine = machine
+        self.settings = {"padding_left": 0, "slot_min_width": 140, "theme": "auto"}
+        try:
+            self.settings.update(json.loads(self.path.read_text()))
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError) as e:
+            log.error("Cannot read %s: %s (using defaults)", self.path, e)
+        self.space: dict[str, str | None] = {name: None for name in MQTT_TOPICS.values()}
+        self.mqtt_connected = False
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    def theme(self) -> str:
+        if self.settings["theme"] in THEMES:
+            return self.settings["theme"]
+        return "djo" if is_open(self.space.get("djo")) else "bitlair"
+
+    def message(self) -> dict:
+        return {
+            "type": "display", "theme": self.theme(), "theme_setting": self.settings["theme"],
+            "padding_left": self.settings["padding_left"],
+            "slot_min_width": self.settings["slot_min_width"], "space": self.space,
+            "mqtt": self.mqtt_connected if mqtt else None,
+        }
+
+    def _changed(self) -> None:
+        self.machine.broadcast(self.message())
+
+    def update(self, data: dict) -> dict:
+        new = dict(self.settings)
+        if "padding_left" in data:
+            v = data["padding_left"]
+            if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= MAX_PADDING:
+                raise ValueError(f"padding_left must be a whole number of pixels, 0 to {MAX_PADDING}")
+            new["padding_left"] = v
+        if "slot_min_width" in data:
+            v = data["slot_min_width"]
+            lo, hi = SLOT_MIN_RANGE
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                raise ValueError(f"slot_min_width must be a whole number of pixels, {lo} to {hi}")
+            new["slot_min_width"] = v
+        if "theme" in data:
+            if data["theme"] not in THEME_SETTINGS:
+                raise ValueError(f"theme must be one of: {', '.join(THEME_SETTINGS)}")
+            new["theme"] = data["theme"]
+        self.settings = new
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(new, indent=2))
+        tmp.replace(self.path)
+        self._changed()
+        return self.message()
+
+    # -- MQTT (runs in paho's own thread, hands results to the event loop) --
+    def start_mqtt(self, host: str, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        if not host:
+            log.info("MQTT disabled")
+            return
+        if mqtt is None:
+            log.warning("paho-mqtt not installed: no space state (apt install python3-paho-mqtt)")
+            return
+        try:  # paho-mqtt 2.x
+            client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        except AttributeError:  # paho-mqtt 1.x
+            client = mqtt.Client()
+        client.on_connect = self._on_connect
+        client.on_disconnect = self._on_disconnect
+        client.on_message = self._on_message
+        client.reconnect_delay_set(min_delay=2, max_delay=60)
+        client.connect_async(host)  # keeps retrying, also when the network is not up yet
+        client.loop_start()
+        self.client = client
+        log.info("MQTT: connecting to %s", host)
+
+    def _on_connect(self, client, userdata, flags, rc, *args) -> None:
+        if getattr(rc, "is_failure", rc != 0):
+            log.warning("MQTT connect failed: %s", rc)
+            return
+        for topic in MQTT_TOPICS:
+            client.subscribe(topic)  # also after a reconnect
+        self.loop.call_soon_threadsafe(self._set_connected, True)
+
+    def _on_disconnect(self, client, userdata, *args) -> None:
+        self.loop.call_soon_threadsafe(self._set_connected, False)
+
+    def _on_message(self, client, userdata, message) -> None:
+        name = MQTT_TOPICS.get(message.topic)
+        if name:
+            value = message.payload.decode("utf-8", "replace")
+            self.loop.call_soon_threadsafe(self._set_space, name, value)
+
+    def _set_connected(self, connected: bool) -> None:
+        if connected != self.mqtt_connected:
+            log.info("MQTT %s", "connected" if connected else "disconnected")
+            self.mqtt_connected = connected
+            self._changed()
+
+    def _set_space(self, name: str, value: str) -> None:
+        if self.space.get(name) != value:
+            old_theme = self.theme()
+            self.space[name] = value
+            if self.theme() != old_theme:
+                log.info("Space state %s=%s -> theme %s", name, value, self.theme())
+            self._changed()
+
+
 # ---- admin login ----------------------------------------------------------------
 class Auth:
     """One admin account, PBKDF2 hash in <data>/admin.json. Sessions live in memory."""
@@ -538,6 +674,18 @@ async def send_raw(request: web.Request) -> web.Response:
         return json_error(str(e), e.status)
 
 
+async def display(request: web.Request) -> web.Response:
+    return web.json_response(request.app["display"].message())
+
+
+async def update_settings(request: web.Request) -> web.Response:
+    body = await read_json(request)
+    try:
+        return web.json_response(request.app["display"].update(body))
+    except ValueError as e:
+        return json_error(str(e), 400)
+
+
 def changed(request: web.Request, slot: dict) -> web.Response:
     request.app["machine"].broadcast(request.app["store"].public())
     return web.json_response({"ok": True, "slot": slot})
@@ -582,6 +730,7 @@ def websocket(admin: bool):
         await ws.prepare(request)
         await ws.send_json(machine.state())
         await ws.send_json(request.app["store"].public())
+        await ws.send_json(request.app["display"].message())
         if admin:
             await ws.send_json({"type": "history", "lines": list(machine.history)})
         machine.sockets[ws] = admin
@@ -633,7 +782,7 @@ async def logout(request: web.Request) -> web.Response:
 
 @web.middleware
 async def require_login(request: web.Request, handler):
-    if request.path == "/login" or request.path.startswith("/static/"):
+    if request.path in ("/login", "/api/display") or request.path.startswith("/static/"):
         return await handler(request)
     if request.app["auth"].valid(request.cookies.get(COOKIE)):
         return await handler(request)
@@ -643,12 +792,13 @@ async def require_login(request: web.Request, handler):
 
 
 # ---- apps -----------------------------------------------------------------------
-def make_kiosk_app(machine: Machine, store: Store) -> web.Application:
+def make_kiosk_app(machine: Machine, store: Store, disp: Display) -> web.Application:
     app = web.Application()
-    app.update(machine=machine, store=store, admin=False)
+    app.update(machine=machine, store=store, display=disp, admin=False)
     app.router.add_get("/", page("kiosk.html"))
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/products", products)
+    app.router.add_get("/api/display", display)
     app.router.add_post("/api/select", select)
     app.router.add_get("/ws", websocket(admin=False))
     app.router.add_static("/static", STATIC_DIR)
@@ -656,14 +806,17 @@ def make_kiosk_app(machine: Machine, store: Store) -> web.Application:
     return app
 
 
-def make_admin_app(machine: Machine, store: Store, auth: Auth) -> web.Application:
+def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth) -> web.Application:
     app = web.Application(middlewares=[require_login], client_max_size=UPLOAD_MAX_BYTES)
-    app.update(machine=machine, store=store, auth=auth, admin=True)
+    app.update(machine=machine, store=store, display=disp, auth=auth, admin=True)
     app.router.add_get("/login", login_page)
     app.router.add_post("/login", login)
     app.router.add_get("/logout", logout)
     app.router.add_get("/", page("admin.html"))
     app.router.add_get("/keypad", page("keypad.html"))
+    app.router.add_get("/screen", page("screen.html"))
+    app.router.add_get("/api/display", display)
+    app.router.add_put("/api/settings", update_settings)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/products", products)
     app.router.add_put("/api/slots/{code}", update_slot)
@@ -683,14 +836,16 @@ async def serve(args: argparse.Namespace) -> None:
     data = Path(args.data)
     machine = Machine(args.serial, args.baud)
     store = Store(data)
+    disp = Display(data, machine)
     auth = Auth(data / "admin.json")
     if not auth.configured():
         log.warning("No admin password set yet; run: %s set-password", sys.argv[0])
     machine.start(loop)
+    disp.start_mqtt(args.mqtt, loop)
 
-    sites = [(make_kiosk_app(machine, store), args.host, args.port, "Kiosk")]
+    sites = [(make_kiosk_app(machine, store, disp), args.host, args.port, "Kiosk")]
     if args.admin_port:
-        sites.append((make_admin_app(machine, store, auth), args.admin_host, args.admin_port, "Admin"))
+        sites.append((make_admin_app(machine, store, disp, auth), args.admin_host, args.admin_port, "Admin"))
     runners = []
     for app, host, port, label in sites:
         runner = web.AppRunner(app)
@@ -736,6 +891,8 @@ def main() -> None:
     p.add_argument("--admin-port", type=int, default=int(env("SNOEP_ADMIN_PORT", "80")))
     p.add_argument("--serial", default=env("SNOEP_SERIAL", "auto"), help='serial device, or "auto"')
     p.add_argument("--baud", type=int, default=int(env("SNOEP_BAUD", "115200")))
+    p.add_argument("--mqtt", default=env("SNOEP_MQTT", "mqtt.bitlair.nl"),
+                   help='MQTT broker for the space state ("" = off)')
     p.add_argument("--data", default=default_data, help="folder for products, pictures and login")
     p.add_argument("--user", default="admin", help="username for set-password")
     args = p.parse_args()

@@ -2,6 +2,7 @@
   --bg: #111317; --panel: #1b1e24; --panel-2: #22262e; --key: #2a2f38; --key-hi: #363c47;
   --line: #2b3039; --text: #eef0f3; --muted: #8b93a1; --accent: #ffb020;
   --ok: #3ccf7a; --err: #ff5d5d; --radius: 14px;
+  --accent-text: #1b1300; --empty: #16181d;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
@@ -25,7 +26,7 @@ header.top nav a:hover { color: var(--text); }
   font: 600 15px system-ui, sans-serif; padding: 11px 18px; cursor: pointer; }
 .btn:hover { background: var(--key-hi); }
 .btn:disabled { opacity: .45; cursor: default; }
-.btn.primary { background: var(--accent); color: #1b1300; }
+.btn.primary { background: var(--accent); color: var(--accent-text); }
 .btn.danger { color: var(--err); }
 
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 40px); opacity: 0;
@@ -38,6 +39,15 @@ header.top nav a:hover { color: var(--text); }
 .machine { flex: 1; min-height: 0; display: grid; gap: 10px; padding: 12px;
   grid-template-rows: repeat(6, minmax(0, 1fr)); }
 .machine .row { display: grid; gap: 10px; grid-template-columns: repeat(8, minmax(0, 1fr)); min-height: 0; }
+/* The 8-slot rows (D, E) keep a minimum slot width and scroll sideways (swipe) when the
+   screen is too narrow. --slot-min is set in Beheer > Scherm. */
+.machine .row.long { grid-template-columns: repeat(8, minmax(var(--slot-min, 140px), 1fr));
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+.machine .row.long .slot { scroll-snap-align: start; }
+.machine .row.long::-webkit-scrollbar { height: 5px; }
+.machine .row.long::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 3px; }
+.machine .row.long::-webkit-scrollbar-track { background: transparent; }
 .slot { grid-column: span 1; position: relative; min-width: 0; min-height: 0; overflow: hidden;
   display: flex; flex-direction: column; padding: 6px; gap: 2px;
   background: var(--panel-2); border: 2px solid var(--line); border-radius: var(--radius);
@@ -52,7 +62,7 @@ header.top nav a:hover { color: var(--text); }
 .slot .pic .placeholder { font-size: clamp(22px, 5vmin, 48px); font-weight: 800; color: #4a515d; }
 .slot .name { font-size: clamp(10px, 1.5vmin, 15px); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .slot .price { font-weight: 800; font-size: clamp(13px, 2.4vmin, 24px); color: var(--accent); }
-.slot.empty { cursor: default; background: #16181d; border-style: dashed; }
+.slot.empty { cursor: default; background: var(--empty); border-style: dashed; }
 .slot.empty:active { transform: none; }
 .slot.empty .price { color: var(--muted); font-weight: 600; font-size: clamp(11px, 1.8vmin, 17px); }
 .block-icon { width: 46%; max-width: 64px; aspect-ratio: 1; color: #4f5662; }

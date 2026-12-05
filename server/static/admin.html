@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Snoepautomaat · Beheer</title>
 <link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/theme.css">
 <style>
   .hint { color: var(--muted); font-size: 14px; padding: 10px 16px 0; }
   .machine { padding: 12px 16px 16px; }
@@ -40,10 +41,12 @@
 </head>
 <body>
 <header class="top">
+  <img class="logo" alt="">
   <h1>Snoepautomaat</h1>
   <nav>
     <a href="/" class="active">Producten</a>
     <a href="/keypad">Toetsenbord</a>
+    <a href="/screen">Scherm</a>
   </nav>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
   <a class="btn" href="/logout">Uitloggen</a>
@@ -93,6 +96,7 @@
 <div id="toast"></div>
 
 <script src="/static/slots.js"></script>
+<script src="/static/theme.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const editor = $("editor");
@@ -212,6 +216,7 @@ $("test").onclick = async () => {
 };
 
 connectLive({
+  display: applyDisplay,
   state: showState,
   products: (data) => { products = data; renderMachine($("machine"), data, openEditor, true); },
   close: () => { $("statustext").textContent = "Server niet bereikbaar…"; $("dot").className = "dot"; },
