@@ -11,6 +11,9 @@
   :root { --pad-left: 0px; }
   html { background: #000; }
   body { user-select: none; -webkit-user-select: none; margin-left: var(--pad-left); }
+  /* Touchscreen: no mouse pointer anywhere, also not over buttons. On the machine
+     Ubuntu Frame hides its own pointer too (install.sh). */
+  *, *::before, *::after { cursor: none !important; }
   header.top h1 { font-size: clamp(18px, 3vmin, 28px); }
   header.top img.logo { height: clamp(28px, 4.5vmin, 52px); }
   #toast { left: calc(50% + var(--pad-left) / 2); }

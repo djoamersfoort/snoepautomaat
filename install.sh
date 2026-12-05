@@ -4,7 +4,8 @@
 #
 #   sudo ./install.sh                 # server + kiosk screen
 #   sudo ./install.sh --no-kiosk      # only the web server
-#   sudo ./install.sh --hide-cursor   # hide the mouse pointer (touchscreen)
+#   sudo ./install.sh --show-cursor   # keep the mouse pointer on the kiosk screen
+#                                     # (hidden by default: touchscreen)
 #   sudo ./install.sh --update        # used by update.sh: refresh code, keep everything else
 #
 # Re-running is safe. Products, pictures and the admin login live in
@@ -20,13 +21,14 @@ UNIT=/etc/systemd/system/snoep.service
 PW_TOOL=/usr/local/bin/snoep-set-password
 PACKAGES=(python3 python3-aiohttp python3-serial python3-pil python3-paho-mqtt curl)
 KIOSK=1
-HIDE_CURSOR=0
+HIDE_CURSOR=1
 UPDATE=0
 
 for arg in "$@"; do
   case "$arg" in
     --no-kiosk)    KIOSK=0 ;;
-    --hide-cursor) HIDE_CURSOR=1 ;;
+    --hide-cursor) HIDE_CURSOR=1 ;;   # default, kept for old commands
+    --show-cursor) HIDE_CURSOR=0 ;;
     --update)      UPDATE=1 ;;
     -h|--help)     sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
@@ -167,8 +169,12 @@ if [[ $KIOSK == 1 ]]; then
   snap connect wpe-webkit-mir-kiosk:wayland 2>/dev/null || true
 
   snap set wpe-webkit-mir-kiosk url="http://localhost:${PORT}"
-  if [[ $HIDE_CURSOR == 1 ]]; then
-    snap set ubuntu-frame config="cursor=null"
+  # Ubuntu Frame draws the mouse pointer itself, so hide it there (Mir option cursor=null).
+  frame_config="$(snap get ubuntu-frame config 2>/dev/null || true)"
+  if [[ $HIDE_CURSOR == 1 ]]; then want="cursor=null"; else want=""; fi
+  if [[ "$frame_config" != "$want" ]]; then
+    snap set ubuntu-frame config="$want"
+    snap list ubuntu-frame &>/dev/null && snap restart ubuntu-frame >/dev/null 2>&1 || true
   fi
   snap set ubuntu-frame daemon=true
   snap set wpe-webkit-mir-kiosk daemon=true

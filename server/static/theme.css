@@ -13,5 +13,5 @@ body[data-theme="bitlair"] {      /* orange, Bitlair logo colour */
 }
 body[data-theme] { transition: background-color .4s; }
 
-img.logo { display: block; height: 32px; width: auto; flex: none; }
+img.logo { display: block; height: 32px; width: auto; flex: none; align-self: center; object-fit: contain; }
 img.logo:not([src]) { display: none; }

@@ -32,7 +32,8 @@ The script:
 - asks you to choose the admin username and password
 - installs **Ubuntu Frame** and **wpe-webkit-mir-kiosk**, which show `http://localhost:8080` full screen at boot
 
-Options: `--no-kiosk` (web server only), `--hide-cursor` (touchscreen without a mouse).
+Options: `--no-kiosk` (web server only), `--show-cursor` (keep the mouse pointer on the kiosk
+screen; it is hidden by default because the screen is a touchscreen).
 
 Then open `http://<ip-of-the-machine>` in a browser on your network to manage the products.
 
@@ -67,8 +68,7 @@ sudo ./update.sh
 - **Marge links:** pixels on the left of the kiosk that are hidden behind the machine's frame.
   The screen updates while you slide.
 - **Breedte vakken in rij D en E:** minimum width of the slots in the two 8-slot rows. When
-  the screen is too narrow for that, rows D and E can be swiped sideways. They scroll
-  together, so D1 stays above E1.
+  the screen is too narrow for that, rows D and E can be swiped sideways, each on its own.
 
 Settings are stored in `/var/lib/snoep/settings.json`.
 
