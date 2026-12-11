@@ -126,6 +126,40 @@ When someone touches an iButton:
 The server works with both the old sketch (prompt `Send keys:`) and the iButton sketch
 (prompt `Send keys (or touch an iButton):`).
 
+## Power relay (D13)
+
+A relay on **D13** switches the whole snoepautomaat (pin **HIGH = off, LOW = on**), so it
+doesn't use power while nobody is buying anything:
+
+- **Idle:** off. Also off right after the Arduino starts.
+- **A selection comes in** (any key command): the Arduino switches the machine on, waits
+  `POWER_BOOT_MS` (5 s) for it to start up, then presses the keys.
+- **After dispensing** it stays on for `POWER_COOLDOWN_MS` (2 minutes) after the last key
+  press, then switches off. Every new selection restarts the 2 minutes and doesn't need to
+  wait for start-up again.
+
+Both times are constants at the top of the sketch. Check the 5 s on the real machine: if
+the first selection after a quiet period is ignored, the machine needs more time to start.
+
+What you see:
+
+- **Kiosk:** works as normal. Customers can always pick. If the machine was asleep, the
+  button says "Automaat wordt aangezet…" for those extra seconds.
+- **Admin header:** a label shows **⏻ Aan** or **⏻ Slaapstand**. It's only a status display.
+- **Serial / Toetsenbord command box** (for testing and service): `POWER` shows the state
+  (`power: on, off in 95 s` or `power: off`), `POWER ON` switches on for 2 minutes,
+  `POWER OFF` switches off now. The Arduino also prints `power: on` / `power: off`
+  whenever it switches.
+- With older firmware (no relay) the label stays hidden and everything works as before.
+
+> **Warning about D13:** on an Uno or Nano, D13 is also the onboard LED pin. For about a
+> second after every reset, while the bootloader runs, the sketch doesn't control the pin
+> yet: the bootloader blinks the LED on it, which can click the relay (and the machine) on
+> for a moment. The Arduino resets every time the server opens the serial port (server
+> start, restart, `update.sh`, USB replug). If that is a problem, move the relay to a free
+> pin (8 is already used; 9–12 are free) and change `POWER_PIN`, or disable auto-reset
+> (10 µF capacitor between RESET and GND; remove it again to upload a new sketch).
+
 ## Security notes
 
 - The admin portal uses plain HTTP. Use it on a trusted network only.
@@ -136,7 +170,8 @@ The server works with both the old sketch (prompt `Send keys:`) and the iButton 
 
 ## API
 
-Kiosk (8080): `GET /api/products`, `GET /api/status`, `GET /api/display`, `POST /api/select {"slot":"A1"}`, `GET /ws`.
+Kiosk (8080): `GET /api/products`, `GET /api/status` (includes `power`: true, false or null if unknown), `GET /api/display`,
+`POST /api/select {"slot":"A1"}`, `GET /ws`.
 
 Admin (80, needs the session cookie from `/login`):
 
@@ -146,7 +181,7 @@ Admin (80, needs the session cookie from `/login`):
 | `POST /api/slots/A1/image` (multipart field `image`) / `DELETE` | Set or remove the picture |
 | `DELETE /api/slots/A1` | Clear the slot |
 | `PUT /api/settings` `{"theme": "auto"\|"djo"\|"bitlair", "padding_left", "slot_min_width"}` | Screen settings |
-| `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys |
+| `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys (also `POWER` / `POWER ON` / `POWER OFF`) |
 | `POST /api/select`, `GET /api/products`, `GET /api/status`, `GET /ws` | As on the kiosk, plus the serial log |
 
 Both WebSockets send `{"type": "ibutton", "ok": true, "number": 3, "new": false, "scans": 7}`
@@ -164,4 +199,6 @@ SNOEP_SERIAL=/dev/ttys012 SNOEP_ADMIN_PORT=8081 python3 server/app.py
 
 kill -USR1 1234    # pretend an iButton was touched (3 fake keys, in turn)
 kill -USR2 1234    # pretend a bad iButton read
+python3 tools/fake_arduino.py --no-power           # behave like firmware without the power relay
+FAKE_BOOT_S=1 FAKE_COOLDOWN_S=10 python3 tools/fake_arduino.py   # shorter power timings for testing
 ```

@@ -102,6 +102,7 @@ function showState(s) {
   if (dot) dot.className = "dot" + (s.busy ? " busy" : s.connected && s.ready ? " ready" : "");
   const txt = document.getElementById("statustext");
   if (txt) txt.textContent = statusText(s);
+  if (typeof updatePowerState === "function") updatePowerState(s);
 }
 
 /** WebSocket with automatic reconnect. handlers: {state, products, line, history, close} */

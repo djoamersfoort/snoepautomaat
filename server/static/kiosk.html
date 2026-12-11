@@ -104,7 +104,7 @@ chooseBtn.onclick = async () => {
   if (!current) return;
   const s = current;
   chooseBtn.dataset.sending = "1";
-  updateChoose("Bezig…");
+  updateChoose(state.power === false ? "Automaat wordt aangezet…" : "Bezig…");
   try {
     const res = await fetch("/api/select", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -128,7 +128,11 @@ pick.onclick = (e) => { if (e.target === pick) closePick(); };
 connectLive({
   display: (d) => applyDisplay(d, { kiosk: true }),
   ibutton: ibuttonToast,
-  state: (s) => { state = s; showState(s); if (current && !chooseBtn.dataset.sending) updateChoose(); },
+  state: (s) => {
+    state = s;
+    showState(s);
+    if (current && !chooseBtn.dataset.sending) updateChoose();
+  },
   products: (data) => {
     renderMachine(machineEl, data, openPick);
     if (current) {             // product changed while the dialog was open

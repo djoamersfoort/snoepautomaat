@@ -1,10 +1,21 @@
 #include <OneWire.h>
 
-// AP 110 membrane keypad emulator + iButton reader
+// AP 110 membrane keypad emulator + iButton reader + automatic power relay
 // Ladder (all relays NO, each shorts its own resistor): 3k, 6k, 12k, 24k, 18k
 // All relays off = 63k standby, also when the Arduino is unpowered.
 const int pins[5] = {6, 5, 4, 3, 2};   // K1..K5 = 3k, 6k, 12k, 24k, 18k
 const int IDLE_KOHM = 63;
+
+// Relay that switches the whole snoepautomaat. HIGH = off, LOW = on.
+// Off while idle so it does not use power. A key command switches it on, waits for
+// the machine to start up, presses the keys, and keeps it on for POWER_COOLDOWN_MS
+// after the last command (so it can finish dispensing). Every command restarts that.
+// Note: on Uno/Nano the bootloader blinks D13 (the LED pin) on every reset. See README.
+const int POWER_PIN = 13;
+const unsigned long POWER_BOOT_MS     = 5000;     // machine start-up time before pressing keys
+const unsigned long POWER_COOLDOWN_MS = 120000UL; // stay on 2 minutes after the last command
+bool powerOn = false;
+unsigned long lastUseMs = 0;
 
 const int IBUTTON_PIN = 7;             // AR0448 Green wire (with 4.7k pull-up to 5V)
 OneWire ibutton(IBUTTON_PIN);
@@ -49,6 +60,35 @@ void pressKey(int kohm, const char *label) {
   delay(PRESS_MS);
   applyResistance(IDLE_KOHM);
   delay(GAP_MS);
+}
+
+// ---------- power relay ----------
+void printPower() {
+  Serial.print("power: ");
+  if (!powerOn) { Serial.println("off"); return; }
+  unsigned long left = (POWER_COOLDOWN_MS - (millis() - lastUseMs)) / 1000;
+  Serial.print("on, off in "); Serial.print(left); Serial.println(" s");
+}
+
+// Switch on (if needed) and restart the cooldown.
+void powerUp() {
+  lastUseMs = millis();
+  if (powerOn) return;
+  digitalWrite(POWER_PIN, LOW);
+  powerOn = true;
+  Serial.println("power: on");
+  delay(POWER_BOOT_MS);                    // let the machine start up
+  lastUseMs = millis();
+}
+
+void powerDown() {
+  digitalWrite(POWER_PIN, HIGH);
+  powerOn = false;
+  Serial.println("power: off");
+}
+
+void checkPowerTimeout() {
+  if (powerOn && millis() - lastUseMs >= POWER_COOLDOWN_MS) powerDown();
 }
 
 // ---------- iButton ----------
@@ -137,10 +177,14 @@ void printHelp() {
   Serial.println("Keys: A B C D E F G H J K, 1-9, 10");
   Serial.println("Words: UP DOWN INSERT DELETE DOW STEP1 STEP2 CLEAR SERVICE 2ND");
   Serial.println("Examples:  A  |  10 125  |  2ND 11C");
+  Serial.println("Power: automatic. POWER (status) | POWER ON (on for 2 min) | POWER OFF");
 }
 
 // ---------- main ----------
 void setup() {
+  digitalWrite(POWER_PIN, HIGH);           // machine off before enabling the output
+  pinMode(POWER_PIN, OUTPUT);
+
   for (int i = 0; i < 5; i++) {
     digitalWrite(pins[i], LOW);            // relays off before enabling outputs
     pinMode(pins[i], OUTPUT);
@@ -151,11 +195,13 @@ void setup() {
   Serial.begin(115200);
   Serial.setTimeout(100);
   printHelp();
+  printPower();
   Serial.println("Send keys (or touch an iButton):");
 }
 
 void loop() {
   checkIButton();
+  checkPowerTimeout();
 
   if (Serial.available() > 0) {
     String line = Serial.readStringUntil('\n');
@@ -164,9 +210,18 @@ void loop() {
     if (line.length() == 0) return;
     if (line == "HELP" || line == "?") {
       printHelp();
+    } else if (line == "POWER") {
+      printPower();
+    } else if (line == "POWER ON") {         // for testing / service: on for 2 minutes
+      powerUp();
+      printPower();
+    } else if (line == "POWER OFF") {
+      if (powerOn) powerDown(); else printPower();
     } else if (parseLine(line)) {
+      powerUp();                             // waits for start-up if it was off
       Serial.print("> "); Serial.println(line);
       for (int k = 0; k < keyCount; k++) pressKey(keyKohm[k], keyLabel[k]);
+      lastUseMs = millis();                  // cooldown counts from the last press
       Serial.println("done, back to standby (63k)");
     }
     Serial.println("Send keys (or touch an iButton):");

@@ -80,6 +80,11 @@ ALIASES = {
 MAX_KEYS = 32
 # Old sketch: "Send keys:"   iButton sketch: "Send keys (or touch an iButton):"
 PROMPT_PREFIX = "Send keys"
+# Power relay on D13: "power: on", "power: off", "power: on, off in 95 s"
+POWER_RE = re.compile(r"^power:\s*(on|off)\b", re.IGNORECASE)
+# The Arduino switches the machine on for a command and waits for it to start up
+# (POWER_BOOT_MS in the sketch, 5 s); allow for that in every command's timeout.
+POWER_BOOT_MARGIN_S = 10
 IBUTTON_RE = re.compile(r"^iButton:\s*((?:[0-9A-Fa-f]{2}\s*){8})$")
 SECONDS_PER_KEY = 0.2 + 0.3 + 0.04  # PRESS_MS + GAP_MS + 2 * SETTLE_MS
 RESET_GRACE_S = 4.0  # Arduino resets when the port opens; wait this long at most for the prompt
@@ -158,6 +163,7 @@ class Machine:
         self.busy = False
         self.queued = 0
         self.current: str | None = None
+        self.power: bool | None = None  # machine power relay (automatic); None = unknown / old firmware
         self.lock = asyncio.Lock()
         self.waiter: tuple[asyncio.Future, list[str]] | None = None
         self.history: deque[dict] = deque(maxlen=400)
@@ -177,7 +183,7 @@ class Machine:
         return {
             "type": "state", "connected": self.connected, "ready": self.ready,
             "busy": self.busy, "queued": self.queued, "current": self.current,
-            "port": self.port,
+            "port": self.port, "power": self.power,
         }
 
     # -- reader thread --
@@ -241,9 +247,13 @@ class Machine:
 
     # -- event loop side --
     def _set_state(self, changes: dict) -> None:
+        was_ready = self.ready
         for k, v in changes.items():
             setattr(self, k, v)
         self.broadcast(self.state())
+        if self.ready and not was_ready and self.power is None:
+            # Boards that reset print "power: ..." at boot; ask the others.
+            asyncio.ensure_future(self._query_power())
 
     def _event(self, kind: str, text: str) -> None:
         ev = {"type": "line", "kind": kind, "text": text, "t": time.time()}
@@ -264,6 +274,12 @@ class Machine:
             self._event("rx", text)
             self._on_ibutton(stripped)
             return
+        m = POWER_RE.match(stripped)
+        if m:
+            on = m.group(1).lower() == "on"
+            if on != self.power:
+                log.info("Machine power %s", "on" if on else "off")
+                self._set_state(dict(power=on))
         if self.waiter:
             self.waiter[1].append(text)
         self._event("rx", text)
@@ -285,7 +301,7 @@ class Machine:
         self.broadcast({k: v for k, v in ev.items() if k != "id"}, kiosk_only=True)
 
     def _on_disconnect(self, port: str) -> None:
-        self._set_state(dict(connected=False, ready=False))
+        self._set_state(dict(connected=False, ready=False, power=None))
         self._event("sys", f"Disconnected from {port}")
         if self.waiter and not self.waiter[0].done():
             self.waiter[0].set_exception(CommandError("Arduino disconnected", 503))
@@ -302,14 +318,10 @@ class Machine:
             self.sockets.pop(ws, None)
 
     # -- commands --
-    async def send(self, raw: str) -> dict:
-        try:
-            line, keys = parse_line(raw)
-        except ValueError as e:
-            raise CommandError(str(e)) from None
+    async def _exchange(self, line: str, n_keys: int = 0) -> list[str]:
+        """Send one line, wait for the next prompt, return what the Arduino printed."""
         if self.queued >= MAX_QUEUE:
             raise CommandError("Too many commands queued, wait a moment", 429)
-
         self._set_state(dict(queued=self.queued + 1))
         waiting = True
         try:
@@ -327,7 +339,7 @@ class Machine:
                 try:
                     self.ser.write((line + "\n").encode())
                     self.ser.flush()
-                    await asyncio.wait_for(fut, 3 + len(keys) * SECONDS_PER_KEY * 1.5)
+                    await asyncio.wait_for(fut, 3 + POWER_BOOT_MARGIN_S + n_keys * SECONDS_PER_KEY * 1.5)
                 except asyncio.TimeoutError:
                     self._event("sys", "Timeout waiting for the Arduino")
                     raise CommandError("Timeout waiting for the Arduino", 504) from None
@@ -336,14 +348,40 @@ class Machine:
                 finally:
                     self.waiter = None
                     self._set_state(dict(busy=False, current=None))
-                ok = any(l.startswith("done") for l in lines)
-                if not ok:
-                    msg = next((l for l in lines if l.strip()), "Arduino rejected the command")
-                    raise CommandError(msg.strip(), 422)
-                return {"ok": True, "line": line, "keys": keys, "output": lines}
+                return lines
         finally:
             if waiting:  # cancelled (client went away) before reaching the Arduino
                 self._set_state(dict(queued=self.queued - 1))
+
+    async def send(self, raw: str) -> dict:
+        """Press keys."""
+        try:
+            line, keys = parse_line(raw)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
+        lines = await self._exchange(line, len(keys))
+        if not any(l.startswith("done") for l in lines):
+            msg = next((l for l in lines if l.strip()), "Arduino rejected the command")
+            raise CommandError(msg.strip(), 422)
+        return {"ok": True, "line": line, "keys": keys, "output": lines}
+
+    async def set_power(self, on: bool) -> dict:
+        """POWER ON / POWER OFF for testing and service (the relay is automatic)."""
+        lines = await self._exchange("POWER ON" if on else "POWER OFF")
+        if self.power is not on:
+            if any(l.startswith("Unknown key") for l in lines):
+                raise CommandError("The Arduino firmware has no power relay support (update the sketch)", 501)
+            raise CommandError(next((l.strip() for l in lines if l.strip()), "No answer from the Arduino"), 422)
+        return {"ok": True, "power": on}
+
+    async def _query_power(self) -> None:
+        try:
+            lines = await self._exchange("POWER")
+        except CommandError as e:
+            log.info("Could not ask the power state: %s", e)
+            return
+        if self.power is None and any(l.startswith("Unknown key") for l in lines):
+            log.info("Firmware without power relay support")
 
 
 # ---- iButtons -------------------------------------------------------------------
@@ -729,8 +767,15 @@ async def select(request: web.Request) -> web.Response:
 
 async def send_raw(request: web.Request) -> web.Response:
     body = await read_json(request)
+    text = " ".join(str(body.get("keys", "")).upper().split())
+    machine: Machine = request.app["machine"]
     try:
-        return web.json_response(await request.app["machine"].send(str(body.get("keys", ""))))
+        if text in ("POWER ON", "POWER OFF"):
+            return web.json_response(await machine.set_power(text == "POWER ON"))
+        if text == "POWER":
+            lines = await machine._exchange("POWER")
+            return web.json_response({"ok": True, "power": machine.power, "output": lines})
+        return web.json_response(await machine.send(text))
     except CommandError as e:
         return json_error(str(e), e.status)
 
@@ -853,9 +898,17 @@ async def require_login(request: web.Request, handler):
 
 
 # ---- apps -----------------------------------------------------------------------
+async def revalidate_static(request: web.Request, response: web.StreamResponse) -> None:
+    # Browsers (also the kiosk) must check for a newer CSS/JS after an update.
+    # Unchanged files still come back as a cheap 304 Not Modified.
+    if request.path.startswith("/static/") and "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-cache"
+
+
 def make_kiosk_app(machine: Machine, store: Store, disp: Display) -> web.Application:
     app = web.Application()
     app.update(machine=machine, store=store, display=disp, admin=False)
+    app.on_response_prepare.append(revalidate_static)
     app.router.add_get("/", page("kiosk.html"))
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/products", products)
@@ -870,6 +923,7 @@ def make_kiosk_app(machine: Machine, store: Store, disp: Display) -> web.Applica
 def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth) -> web.Application:
     app = web.Application(middlewares=[require_login], client_max_size=UPLOAD_MAX_BYTES)
     app.update(machine=machine, store=store, display=disp, auth=auth, admin=True)
+    app.on_response_prepare.append(revalidate_static)
     app.router.add_get("/login", login_page)
     app.router.add_post("/login", login)
     app.router.add_get("/logout", logout)

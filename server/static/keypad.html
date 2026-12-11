@@ -17,7 +17,7 @@
   body { display: flex; flex-direction: column; user-select: none; -webkit-user-select: none;
     touch-action: manipulation; overflow: hidden; }
 
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 16px; background: var(--panel); }
   header img.logo { height: 32px; }
   header h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: .02em; }
   header nav { display: flex; gap: 4px; flex: 1; }
@@ -92,6 +92,7 @@
   <h1>Snoepautomaat</h1>
   <nav><a href="/">Producten</a><a href="/keypad" class="active">Toetsenbord</a><a href="/screen">Scherm</a></nav>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
+  <span class="powerstate" id="powerstate" hidden></span>
 </header>
 
 <main>
@@ -234,6 +235,7 @@ function flashKey(k) {
 
 function setState(s) {
   state = s;
+  updatePowerState(s);
   const dot = $("dot"), txt = $("statustext");
   dot.className = "dot" + (s.busy ? " busy" : s.connected && s.ready ? " ready" : "");
   if (!s.connected) txt.textContent = "Arduino niet verbonden";
