@@ -57,9 +57,29 @@ sudo ./update.sh
 - It backs up `/var/lib/snoep` to `/var/backups/snoep/` (keeps the last 10).
 - It reinstalls the code and restarts the service and kiosk. Products, login, settings and
   screen rotation are kept.
+- It flashes the Arduino with `avrdude` when the firmware changed (see below).
 - `sudo ./update.sh --system` also runs `apt upgrade` and `snap refresh`.
 
-## Screen settings (Beheer → Scherm)
+### Arduino firmware
+
+The Ubuntu machine doesn't compile the sketch itself. Instead:
+
+1. After changing `arduino/snoep_keypad/snoep_keypad.ino`, run `./arduino/build.sh` on a
+   computer with [arduino-cli](https://arduino.github.io/arduino-cli/). It builds
+   `arduino/firmware/snoep_keypad.hex` (installing the AVR core and OneWire if needed).
+   Commit `arduino/firmware/`.
+2. `sudo ./update.sh` on the machine flashes that `.hex` with `avrdude` (installed
+   automatically). It only does that when the `.hex` changed since the last flash
+   (remembered in `/var/lib/snoep/firmware.flashed`). It stops the server while flashing.
+
+- It tries 115200 baud (new Nano/Uno bootloader), then 57600 (old Nano bootloader).
+- If the sketch is newer than the `.hex`, it refuses and tells you to run `build.sh`.
+- `--no-firmware` leaves the Arduino alone; `--force-firmware` flashes even if it is up to date.
+- Other boards: set `SNOEP_AVR_MCU` (default `atmega328p`), `SNOEP_AVR_PROGRAMMER`
+  (`arduino`) or `SNOEP_AVR_BAUD` (`"115200 57600"`) in `/etc/default/snoep`.
+- The Arduino resets while flashing, so the power relay may click briefly.
+
+## Settings (Beheer → Instellingen)
 
 - **Thema:** *Automatisch* uses the blue DJO theme and logo while the DJO space state
   (`bitlair/state/djo` on `mqtt.bitlair.nl`) is `open`, and the orange Bitlair theme and logo
@@ -133,13 +153,16 @@ doesn't use power while nobody is buying anything:
 
 - **Idle:** off. Also off right after the Arduino starts.
 - **A selection comes in** (any key command): the Arduino switches the machine on, waits
-  `POWER_BOOT_MS` (5 s) for it to start up, then presses the keys.
+  for it to start up (the **opstarttijd**, default 5 s), then presses the keys.
 - **After dispensing** it stays on for `POWER_COOLDOWN_MS` (2 minutes) after the last key
   press, then switches off. Every new selection restarts the 2 minutes and doesn't need to
   wait for start-up again.
 
-Both times are constants at the top of the sketch. Check the 5 s on the real machine: if
-the first selection after a quiet period is ignored, the machine needs more time to start.
+Set the start-up wait under **Beheer → Instellingen → Opstarttijd automaat** (0–60 s, in
+half seconds). If the first selection after a quiet period is ignored, make it longer. The
+server sends it to the Arduino whenever they differ (on connect and when you change it), and
+the Arduino keeps it in EEPROM, so it survives resets. The settings page shows the value the
+Arduino actually uses. The 2 minutes is `POWER_COOLDOWN_MS` in the sketch.
 
 What you see:
 
@@ -148,8 +171,8 @@ What you see:
 - **Admin header:** a label shows **⏻ Aan** or **⏻ Slaapstand**. It's only a status display.
 - **Serial / Toetsenbord command box** (for testing and service): `POWER` shows the state
   (`power: on, off in 95 s` or `power: off`), `POWER ON` switches on for 2 minutes,
-  `POWER OFF` switches off now. The Arduino also prints `power: on` / `power: off`
-  whenever it switches.
+  `POWER OFF` switches off now, `POWER BOOT` shows the start-up wait. The Arduino also
+  prints `power: on` / `power: off` whenever it switches.
 - With older firmware (no relay) the label stays hidden and everything works as before.
 
 > **Warning about D13:** on an Uno or Nano, D13 is also the onboard LED pin. For about a
@@ -180,7 +203,7 @@ Admin (80, needs the session cookie from `/login`):
 | `PUT /api/slots/A1` `{"name","price" (cents),"soldout","keys"}` | Update a slot |
 | `POST /api/slots/A1/image` (multipart field `image`) / `DELETE` | Set or remove the picture |
 | `DELETE /api/slots/A1` | Clear the slot |
-| `PUT /api/settings` `{"theme": "auto"\|"djo"\|"bitlair", "padding_left", "slot_min_width"}` | Screen settings |
+| `PUT /api/settings` `{"theme": "auto"\|"djo"\|"bitlair", "padding_left", "slot_min_width", "power_boot_ms"}` | Settings |
 | `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys (also `POWER` / `POWER ON` / `POWER OFF`) |
 | `POST /api/select`, `GET /api/products`, `GET /api/status`, `GET /ws` | As on the kiosk, plus the serial log |
 

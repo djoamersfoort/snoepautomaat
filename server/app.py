@@ -82,9 +82,11 @@ MAX_KEYS = 32
 PROMPT_PREFIX = "Send keys"
 # Power relay on D13: "power: on", "power: off", "power: on, off in 95 s"
 POWER_RE = re.compile(r"^power:\s*(on|off)\b", re.IGNORECASE)
-# The Arduino switches the machine on for a command and waits for it to start up
-# (POWER_BOOT_MS in the sketch, 5 s); allow for that in every command's timeout.
-POWER_BOOT_MARGIN_S = 10
+# The Arduino switches the machine on for a command and waits for it to start up.
+# That wait is set in the admin portal and sent to the Arduino ("POWER BOOT <ms>").
+POWER_BOOT_RE = re.compile(r"^power boot:\s*(\d+)\s*ms", re.IGNORECASE)
+POWER_BOOT_DEFAULT_MS = 5000
+POWER_BOOT_MAX_MS = 60000
 IBUTTON_RE = re.compile(r"^iButton:\s*((?:[0-9A-Fa-f]{2}\s*){8})$")
 SECONDS_PER_KEY = 0.2 + 0.3 + 0.04  # PRESS_MS + GAP_MS + 2 * SETTLE_MS
 RESET_GRACE_S = 4.0  # Arduino resets when the port opens; wait this long at most for the prompt
@@ -164,6 +166,8 @@ class Machine:
         self.queued = 0
         self.current: str | None = None
         self.power: bool | None = None  # machine power relay (automatic); None = unknown / old firmware
+        self.power_boot_ms: int | None = None      # start-up wait the Arduino reports
+        self.power_boot_wanted: int | None = None  # start-up wait set in the admin portal
         self.lock = asyncio.Lock()
         self.waiter: tuple[asyncio.Future, list[str]] | None = None
         self.history: deque[dict] = deque(maxlen=400)
@@ -183,7 +187,7 @@ class Machine:
         return {
             "type": "state", "connected": self.connected, "ready": self.ready,
             "busy": self.busy, "queued": self.queued, "current": self.current,
-            "port": self.port, "power": self.power,
+            "port": self.port, "power": self.power, "power_boot_ms": self.power_boot_ms,
         }
 
     # -- reader thread --
@@ -251,9 +255,12 @@ class Machine:
         for k, v in changes.items():
             setattr(self, k, v)
         self.broadcast(self.state())
-        if self.ready and not was_ready and self.power is None:
-            # Boards that reset print "power: ..." at boot; ask the others.
-            asyncio.ensure_future(self._query_power())
+        if self.ready and not was_ready:
+            if self.power is None:
+                # Boards that reset print "power: ..." at boot; ask the others.
+                asyncio.ensure_future(self._query_power())  # also syncs the start-up wait
+            else:
+                asyncio.ensure_future(self.sync_power_boot())
 
     def _event(self, kind: str, text: str) -> None:
         ev = {"type": "line", "kind": kind, "text": text, "t": time.time()}
@@ -274,6 +281,9 @@ class Machine:
             self._event("rx", text)
             self._on_ibutton(stripped)
             return
+        m = POWER_BOOT_RE.match(stripped)
+        if m and int(m.group(1)) != self.power_boot_ms:
+            self._set_state(dict(power_boot_ms=int(m.group(1))))
         m = POWER_RE.match(stripped)
         if m:
             on = m.group(1).lower() == "on"
@@ -301,7 +311,7 @@ class Machine:
         self.broadcast({k: v for k, v in ev.items() if k != "id"}, kiosk_only=True)
 
     def _on_disconnect(self, port: str) -> None:
-        self._set_state(dict(connected=False, ready=False, power=None))
+        self._set_state(dict(connected=False, ready=False, power=None, power_boot_ms=None))
         self._event("sys", f"Disconnected from {port}")
         if self.waiter and not self.waiter[0].done():
             self.waiter[0].set_exception(CommandError("Arduino disconnected", 503))
@@ -339,7 +349,7 @@ class Machine:
                 try:
                     self.ser.write((line + "\n").encode())
                     self.ser.flush()
-                    await asyncio.wait_for(fut, 3 + POWER_BOOT_MARGIN_S + n_keys * SECONDS_PER_KEY * 1.5)
+                    await asyncio.wait_for(fut, 8 + self._boot_wait_s() + n_keys * SECONDS_PER_KEY * 1.5)
                 except asyncio.TimeoutError:
                     self._event("sys", "Timeout waiting for the Arduino")
                     raise CommandError("Timeout waiting for the Arduino", 504) from None
@@ -374,14 +384,40 @@ class Machine:
             raise CommandError(next((l.strip() for l in lines if l.strip()), "No answer from the Arduino"), 422)
         return {"ok": True, "power": on}
 
+    def _boot_wait_s(self) -> float:
+        # A command may first wait for the machine to start up.
+        known = [v for v in (self.power_boot_ms, self.power_boot_wanted) if v is not None]
+        return (max(known) if known else POWER_BOOT_MAX_MS) / 1000
+
     async def _query_power(self) -> None:
         try:
             lines = await self._exchange("POWER")
+            if self.power is None and any(l.startswith("Unknown key") for l in lines):
+                log.info("Firmware without power relay support")
+                return
+            if self.power_boot_ms is None:  # printed at boot, but we may have missed it
+                await self._exchange("POWER BOOT")
         except CommandError as e:
             log.info("Could not ask the power state: %s", e)
             return
-        if self.power is None and any(l.startswith("Unknown key") for l in lines):
-            log.info("Firmware without power relay support")
+        await self.sync_power_boot()
+
+    async def sync_power_boot(self) -> None:
+        """Send the start-up wait from the admin portal to the Arduino if it differs."""
+        want = self.power_boot_wanted
+        if want is None or self.power_boot_ms is None or want == self.power_boot_ms:
+            return  # nothing set, firmware without the setting, or already right
+        if not (self.connected and self.ready):
+            return  # done again when it connects
+        try:
+            await self._exchange(f"POWER BOOT {want}")
+        except CommandError as e:
+            log.warning("Could not set the start-up wait on the Arduino: %s", e)
+            return
+        if self.power_boot_ms == want:
+            log.info("Start-up wait set to %d ms", want)
+        else:
+            log.warning("Arduino did not accept start-up wait %d ms", want)
 
 
 # ---- iButtons -------------------------------------------------------------------
@@ -551,13 +587,15 @@ class Display:
     def __init__(self, data_dir: Path, machine: Machine):
         self.path = data_dir / "settings.json"
         self.machine = machine
-        self.settings = {"padding_left": 0, "slot_min_width": 140, "theme": "auto"}
+        self.settings = {"padding_left": 0, "slot_min_width": 140, "theme": "auto",
+                         "power_boot_ms": POWER_BOOT_DEFAULT_MS}
         try:
             self.settings.update(json.loads(self.path.read_text()))
         except FileNotFoundError:
             pass
         except (ValueError, OSError) as e:
             log.error("Cannot read %s: %s (using defaults)", self.path, e)
+        machine.power_boot_wanted = self.settings["power_boot_ms"]
         self.space: dict[str, str | None] = {name: None for name in MQTT_TOPICS.values()}
         self.mqtt_connected = False
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -571,7 +609,8 @@ class Display:
         return {
             "type": "display", "theme": self.theme(), "theme_setting": self.settings["theme"],
             "padding_left": self.settings["padding_left"],
-            "slot_min_width": self.settings["slot_min_width"], "space": self.space,
+            "slot_min_width": self.settings["slot_min_width"],
+            "power_boot_ms": self.settings["power_boot_ms"], "space": self.space,
             "mqtt": self.mqtt_connected if mqtt else None,
         }
 
@@ -591,6 +630,11 @@ class Display:
             if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                 raise ValueError(f"slot_min_width must be a whole number of pixels, {lo} to {hi}")
             new["slot_min_width"] = v
+        if "power_boot_ms" in data:
+            v = data["power_boot_ms"]
+            if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= POWER_BOOT_MAX_MS:
+                raise ValueError(f"power_boot_ms must be a whole number of milliseconds, 0 to {POWER_BOOT_MAX_MS}")
+            new["power_boot_ms"] = v
         if "theme" in data:
             if data["theme"] not in THEME_SETTINGS:
                 raise ValueError(f"theme must be one of: {', '.join(THEME_SETTINGS)}")
@@ -599,6 +643,9 @@ class Display:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(new, indent=2))
         tmp.replace(self.path)
+        if self.machine.power_boot_wanted != new["power_boot_ms"]:
+            self.machine.power_boot_wanted = new["power_boot_ms"]
+            asyncio.ensure_future(self.machine.sync_power_boot())
         self._changed()
         return self.message()
 
@@ -772,9 +819,11 @@ async def send_raw(request: web.Request) -> web.Response:
     try:
         if text in ("POWER ON", "POWER OFF"):
             return web.json_response(await machine.set_power(text == "POWER ON"))
-        if text == "POWER":
-            lines = await machine._exchange("POWER")
+        if text in ("POWER", "POWER BOOT"):
+            lines = await machine._exchange(text)
             return web.json_response({"ok": True, "power": machine.power, "output": lines})
+        if text.startswith("POWER BOOT "):
+            return json_error("Set the start-up wait under Instellingen, so it is kept", 400)
         return web.json_response(await machine.send(text))
     except CommandError as e:
         return json_error(str(e), e.status)

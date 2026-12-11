@@ -39,6 +39,7 @@ def help_text(fd):
     out(fd, "Examples:  A  |  10 125  |  2ND 11C")
     if POWER_SUPPORT:
         out(fd, "Power: automatic. POWER (status) | POWER ON (on for 2 min) | POWER OFF")
+        out(fd, "       POWER BOOT (start-up wait) | POWER BOOT <ms> (set, 0-60000)")
 
 
 def parse(fd, line):
@@ -66,7 +67,7 @@ def parse(fd, line):
 
 PROMPT = "Send keys (or touch an iButton):"
 POWER_SUPPORT = "--no-power" not in sys.argv
-BOOT_S = float(os.environ.get("FAKE_BOOT_S", "5"))          # POWER_BOOT_MS in the sketch
+boot_ms = int(float(os.environ.get("FAKE_BOOT_S", "5")) * 1000)  # start-up wait, set with POWER BOOT <ms>
 COOLDOWN_S = float(os.environ.get("FAKE_COOLDOWN_S", "120"))  # POWER_COOLDOWN_MS
 power_on = False  # off while idle, like the sketch
 last_use = 0.0
@@ -85,7 +86,7 @@ def power_up(fd):
         return
     power_on = True
     out(fd, "power: on")
-    time.sleep(BOOT_S)
+    time.sleep(boot_ms / 1000)
     last_use = time.monotonic()
 
 
@@ -108,7 +109,7 @@ def ibutton_id():
 
 
 def main():
-    global last_use
+    global last_use, boot_ms
     master, slave = pty.openpty()
     tty.setraw(slave)
     print(f"Fake Arduino on {os.ttyname(slave)} (pid {os.getpid()})", flush=True)
@@ -117,6 +118,7 @@ def main():
     help_text(master)
     if POWER_SUPPORT:
         out(master, power_line())
+        out(master, f"power boot: {boot_ms} ms")
     out(master, PROMPT)
     buf = b""
     while True:
@@ -131,6 +133,15 @@ def main():
             continue  # like the sketch: no new prompt for an empty line
         if line in ("HELP", "?"):
             help_text(master)
+        elif POWER_SUPPORT and line == "POWER BOOT":
+            out(master, f"power boot: {boot_ms} ms")
+        elif POWER_SUPPORT and line.startswith("POWER BOOT "):
+            arg = line[11:]
+            if arg.isdigit() and len(arg) <= 5 and int(arg) <= 60000:
+                boot_ms = int(arg)
+                out(master, f"power boot: {boot_ms} ms")
+            else:
+                out(master, "POWER BOOT needs a number of milliseconds, 0 to 60000.")
         elif POWER_SUPPORT and line == "POWER":
             out(master, power_line())
         elif POWER_SUPPORT and line == "POWER ON":

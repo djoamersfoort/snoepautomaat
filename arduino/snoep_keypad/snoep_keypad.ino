@@ -1,4 +1,5 @@
 #include <OneWire.h>
+#include <EEPROM.h>
 
 // AP 110 membrane keypad emulator + iButton reader + automatic power relay
 // Ladder (all relays NO, each shorts its own resistor): 3k, 6k, 12k, 24k, 18k
@@ -12,7 +13,11 @@ const int IDLE_KOHM = 63;
 // after the last command (so it can finish dispensing). Every command restarts that.
 // Note: on Uno/Nano the bootloader blinks D13 (the LED pin) on every reset. See README.
 const int POWER_PIN = 13;
-const unsigned long POWER_BOOT_MS     = 5000;     // machine start-up time before pressing keys
+// Start-up time is set from the admin portal ("POWER BOOT <ms>") and kept in EEPROM.
+const unsigned long POWER_BOOT_DEFAULT_MS = 5000;   // until it is set
+const unsigned long POWER_BOOT_MAX_MS     = 60000;
+const int POWER_BOOT_EEPROM_ADDR = 0;               // 4 bytes
+unsigned long powerBootMs = POWER_BOOT_DEFAULT_MS;
 const unsigned long POWER_COOLDOWN_MS = 120000UL; // stay on 2 minutes after the last command
 bool powerOn = false;
 unsigned long lastUseMs = 0;
@@ -70,6 +75,27 @@ void printPower() {
   Serial.print("on, off in "); Serial.print(left); Serial.println(" s");
 }
 
+void printPowerBoot() {
+  Serial.print("power boot: "); Serial.print(powerBootMs); Serial.println(" ms");
+}
+
+void loadPowerBoot() {
+  unsigned long v;
+  EEPROM.get(POWER_BOOT_EEPROM_ADDR, v);
+  powerBootMs = v <= POWER_BOOT_MAX_MS ? v : POWER_BOOT_DEFAULT_MS;  // new board: 0xFFFFFFFF
+}
+
+// "POWER BOOT 4500" -> wait 4.5 s after switching on before pressing keys.
+bool setPowerBoot(const String &arg) {
+  for (unsigned int i = 0; i < arg.length(); i++)
+    if (arg[i] < '0' || arg[i] > '9') return false;
+  unsigned long v = arg.toInt();
+  if (arg.length() == 0 || arg.length() > 5 || v > POWER_BOOT_MAX_MS) return false;
+  powerBootMs = v;
+  EEPROM.put(POWER_BOOT_EEPROM_ADDR, powerBootMs);    // only writes bytes that change
+  return true;
+}
+
 // Switch on (if needed) and restart the cooldown.
 void powerUp() {
   lastUseMs = millis();
@@ -77,7 +103,7 @@ void powerUp() {
   digitalWrite(POWER_PIN, LOW);
   powerOn = true;
   Serial.println("power: on");
-  delay(POWER_BOOT_MS);                    // let the machine start up
+  delay(powerBootMs);                      // let the machine start up
   lastUseMs = millis();
 }
 
@@ -178,12 +204,14 @@ void printHelp() {
   Serial.println("Words: UP DOWN INSERT DELETE DOW STEP1 STEP2 CLEAR SERVICE 2ND");
   Serial.println("Examples:  A  |  10 125  |  2ND 11C");
   Serial.println("Power: automatic. POWER (status) | POWER ON (on for 2 min) | POWER OFF");
+  Serial.println("       POWER BOOT (start-up wait) | POWER BOOT <ms> (set, 0-60000)");
 }
 
 // ---------- main ----------
 void setup() {
   digitalWrite(POWER_PIN, HIGH);           // machine off before enabling the output
   pinMode(POWER_PIN, OUTPUT);
+  loadPowerBoot();
 
   for (int i = 0; i < 5; i++) {
     digitalWrite(pins[i], LOW);            // relays off before enabling outputs
@@ -196,6 +224,7 @@ void setup() {
   Serial.setTimeout(100);
   printHelp();
   printPower();
+  printPowerBoot();
   Serial.println("Send keys (or touch an iButton):");
 }
 
@@ -210,6 +239,11 @@ void loop() {
     if (line.length() == 0) return;
     if (line == "HELP" || line == "?") {
       printHelp();
+    } else if (line == "POWER BOOT") {
+      printPowerBoot();
+    } else if (line.startsWith("POWER BOOT ")) {
+      if (setPowerBoot(line.substring(11))) printPowerBoot();
+      else Serial.println("POWER BOOT needs a number of milliseconds, 0 to 60000.");
     } else if (line == "POWER") {
       printPower();
     } else if (line == "POWER ON") {         // for testing / service: on for 2 minutes

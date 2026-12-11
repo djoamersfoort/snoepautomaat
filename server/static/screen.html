@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Snoepautomaat · Scherm</title>
+<title>Snoepautomaat · Instellingen</title>
 <link rel="stylesheet" href="/static/common.css">
 <link rel="stylesheet" href="/static/theme.css">
 <style>
@@ -44,7 +44,7 @@
   <nav>
     <a href="/">Producten</a>
     <a href="/keypad">Toetsenbord</a>
-    <a href="/screen" class="active">Scherm</a>
+    <a href="/screen" class="active">Instellingen</a>
   </nav>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
   <span class="powerstate" id="powerstate" hidden></span>
@@ -82,6 +82,18 @@
     <div class="slider" data-key="slot_min_width" data-min="40" data-max="800" data-range-max="400"></div>
     <div class="saved" id="saved-slot_min_width"></div>
   </section>
+
+  <section>
+    <h2>Opstarttijd automaat</h2>
+    <p class="help">De snoepautomaat staat uit als er niets verkocht wordt. Bij een keuze zet de
+      Arduino hem aan en wacht zo lang voordat de toetsen worden ingedrukt. Wordt de eerste keuze
+      na een rustige periode genegeerd, maak dit dan langer. Na de laatste keuze blijft hij nog
+      2 minuten aan.</p>
+    <div class="slider" data-key="power_boot_ms" data-min="0" data-max="60" data-range-max="20"
+         data-scale="1000" data-step="0.5" data-steps="0.5,1" data-unit="s"></div>
+    <div class="saved" id="saved-power_boot_ms"></div>
+    <div class="saved" id="arduino-boot"></div>
+  </section>
 </main>
 
 <div id="toast"></div>
@@ -112,26 +124,31 @@ async function save(changes, key) {
 // Build a slider + number box + step buttons for each numeric setting.
 const sliders = {};
 for (const box of document.querySelectorAll(".slider")) {
+  // Shown in `unit`; the server stores the value times `scale` (e.g. seconds -> ms).
   const key = box.dataset.key, min = +box.dataset.min, max = +box.dataset.max;
+  const scale = +(box.dataset.scale || 1), step = +(box.dataset.step || 1);
+  const [small, big] = (box.dataset.steps || "1,10").split(",");
   box.innerHTML = `
-    <button class="btn" type="button" data-step="-10">−10</button>
-    <button class="btn" type="button" data-step="-1">−1</button>
-    <input type="range" min="${min}" max="${box.dataset.rangeMax}" step="1">
-    <button class="btn" type="button" data-step="1">+1</button>
-    <button class="btn" type="button" data-step="10">+10</button>
-    <input type="number" min="${min}" max="${max}" step="1"><span class="unit">px</span>`;
+    <button class="btn" type="button" data-step="-${big}">−${big}</button>
+    <button class="btn" type="button" data-step="-${small}">−${small}</button>
+    <input type="range" min="${min}" max="${box.dataset.rangeMax}" step="${step}">
+    <button class="btn" type="button" data-step="${small}">+${small}</button>
+    <button class="btn" type="button" data-step="${big}">+${big}</button>
+    <input type="number" min="${min}" max="${max}" step="${step}"><span class="unit">${box.dataset.unit || "px"}</span>`;
   const range = box.querySelector("input[type=range]"), num = box.querySelector("input[type=number]");
+  // set(value in shown units, push to server?)
   const set = (v, push) => {
-    v = Math.max(min, Math.min(max, Math.round(+v || 0)));
+    v = Math.max(min, Math.min(max, Math.round((+v || 0) / step) * step));
     range.value = v;
     num.value = v;
     if (push) {
       editingUntil[key] = Date.now() + 800;
       $(`saved-${key}`).textContent = "…";
       clearTimeout(saveTimers[key]);
-      saveTimers[key] = setTimeout(() => save({ [key]: v }, key), 120);
+      saveTimers[key] = setTimeout(() => save({ [key]: Math.round(v * scale) }, key), 120);
     }
   };
+  set.scale = scale;
   range.oninput = () => set(range.value, true);
   num.oninput = () => { if (num.value !== "") set(num.value, true); };
   box.querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => set(+num.value + +b.dataset.step, true)));
@@ -151,7 +168,7 @@ function stateLabel(v) {
 function showDisplay(d) {
   applyDisplay(d);
   for (const key of Object.keys(sliders)) {
-    if (!(Date.now() < (editingUntil[key] || 0))) sliders[key](d[key], false);
+    if (!(Date.now() < (editingUntil[key] || 0))) sliders[key](d[key] / sliders[key].scale, false);
   }
   const r = document.querySelector(`input[name=theme][value="${d.theme_setting}"]`);
   if (r) r.checked = true;
@@ -163,10 +180,22 @@ function showDisplay(d) {
     `<span>Nu: <b>${THEME_NAMES[d.theme]}</b></span>`;
 }
 
+// What the Arduino itself uses (it gets the value above sent when it connects or changes).
+let wantedBoot = null;
+function showArduinoBoot(s) {
+  const el = $("arduino-boot");
+  const fmt = (ms) => `${(ms / 1000).toLocaleString("nl-NL", { minimumFractionDigits: 1 })} s`;
+  if (!s.connected) el.textContent = "Arduino niet verbonden: wordt ingesteld zodra hij verbindt.";
+  else if (s.power_boot_ms == null) el.textContent = "De Arduino-firmware kent deze instelling nog niet (update de sketch).";
+  else if (wantedBoot != null && s.power_boot_ms !== wantedBoot) el.textContent = `Arduino gebruikt nu ${fmt(s.power_boot_ms)}, wordt bijgewerkt…`;
+  else el.textContent = `Arduino gebruikt ${fmt(s.power_boot_ms)}.`;
+}
+let lastState = { connected: false };
+
 connectLive({
-  display: showDisplay,
+  display: (d) => { wantedBoot = d.power_boot_ms; showDisplay(d); showArduinoBoot(lastState); },
   ibutton: ibuttonToast,
-  state: showState,
+  state: (s) => { lastState = s; showState(s); showArduinoBoot(s); },
   close: () => { $("statustext").textContent = "Server niet bereikbaar…"; $("dot").className = "dot"; },
 });
 </script>
