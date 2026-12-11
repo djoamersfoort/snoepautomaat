@@ -168,6 +168,7 @@ class Machine:
         self.power: bool | None = None  # machine power relay (automatic); None = unknown / old firmware
         self.power_boot_ms: int | None = None      # start-up wait the Arduino reports
         self.power_boot_wanted: int | None = None  # start-up wait set in the admin portal
+        self._waking = False
         self.lock = asyncio.Lock()
         self.waiter: tuple[asyncio.Future, list[str]] | None = None
         self.history: deque[dict] = deque(maxlen=400)
@@ -376,13 +377,36 @@ class Machine:
         return {"ok": True, "line": line, "keys": keys, "output": lines}
 
     async def set_power(self, on: bool) -> dict:
-        """POWER ON / POWER OFF for testing and service (the relay is automatic)."""
+        """Force the machine on (for the usual 2-minute cooldown) or off now."""
         lines = await self._exchange("POWER ON" if on else "POWER OFF")
         if self.power is not on:
             if any(l.startswith("Unknown key") for l in lines):
                 raise CommandError("The Arduino firmware has no power relay support (update the sketch)", 501)
             raise CommandError(next((l.strip() for l in lines if l.strip()), "No answer from the Arduino"), 422)
         return {"ok": True, "power": on}
+
+    def wake(self) -> str:
+        """Switch the machine on early (kiosk: a product was tapped), so it has started up
+        by the time the customer confirms. Also restarts the 2-minute cooldown.
+        Returns at once; the start-up runs in the background."""
+        if not (self.connected and self.ready) or self.power is None:
+            return "not available"      # not connected, or firmware without power relay
+        if self.busy or self.queued:
+            return "busy"               # a command is already on its way (and powers it on)
+        if self._waking:
+            return "already waking"
+
+        async def run() -> None:
+            self._waking = True
+            try:
+                await self.set_power(True)
+            except CommandError as e:
+                log.info("Wake failed: %s", e)
+            finally:
+                self._waking = False
+
+        asyncio.ensure_future(run())
+        return "waking"
 
     def _boot_wait_s(self) -> float:
         # A command may first wait for the machine to start up.
@@ -812,6 +836,22 @@ async def select(request: web.Request) -> web.Response:
         return json_error(str(e), e.status)
 
 
+async def wake(request: web.Request) -> web.Response:
+    """Kiosk: a product was tapped; switch the machine on so the order is faster."""
+    return web.json_response({"ok": True, "result": request.app["machine"].wake()})
+
+
+async def set_power(request: web.Request) -> web.Response:
+    """Admin power button: on = POWER ON (starts the cooldown timer), off = POWER OFF now."""
+    body = await read_json(request)
+    if not isinstance(body.get("on"), bool):
+        return json_error('Expected {"on": true} or {"on": false}', 400)
+    try:
+        return web.json_response(await request.app["machine"].set_power(body["on"]))
+    except CommandError as e:
+        return json_error(str(e), e.status)
+
+
 async def send_raw(request: web.Request) -> web.Response:
     body = await read_json(request)
     text = " ".join(str(body.get("keys", "")).upper().split())
@@ -963,6 +1003,7 @@ def make_kiosk_app(machine: Machine, store: Store, disp: Display) -> web.Applica
     app.router.add_get("/api/products", products)
     app.router.add_get("/api/display", display)
     app.router.add_post("/api/select", select)
+    app.router.add_post("/api/wake", wake)
     app.router.add_get("/ws", websocket(admin=False))
     app.router.add_static("/static", STATIC_DIR)
     app.router.add_static("/images", store.images)
@@ -989,6 +1030,7 @@ def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth) ->
     app.router.add_delete("/api/slots/{code}/image", delete_image)
     app.router.add_post("/api/select", select)
     app.router.add_post("/api/send", send_raw)
+    app.router.add_post("/api/power", set_power)
     app.router.add_get("/ws", websocket(admin=True))
     app.router.add_static("/static", STATIC_DIR)
     app.router.add_static("/images", store.images)

@@ -47,7 +47,7 @@
     <a href="/screen" class="active">Instellingen</a>
   </nav>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
-  <span class="powerstate" id="powerstate" hidden></span>
+  <button type="button" class="powerstate" id="powerstate" hidden></button>
   <a class="btn" href="/logout">Uitloggen</a>
 </header>
 
@@ -192,6 +192,7 @@ function showArduinoBoot(s) {
 }
 let lastState = { connected: false };
 
+setupPowerButton();
 connectLive({
   display: (d) => { wantedBoot = d.power_boot_ms; showDisplay(d); showArduinoBoot(lastState); },
   ibutton: ibuttonToast,

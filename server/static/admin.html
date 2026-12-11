@@ -49,7 +49,7 @@
     <a href="/screen">Instellingen</a>
   </nav>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
-  <span class="powerstate" id="powerstate" hidden></span>
+  <button type="button" class="powerstate" id="powerstate" hidden></button>
   <a class="btn" href="/logout">Uitloggen</a>
 </header>
 <div class="hint">Klik op een vak om het product, de prijs en de foto in te stellen. Wijzigingen staan meteen op het scherm.</div>
@@ -216,6 +216,7 @@ $("test").onclick = async () => {
   finally { $("test").disabled = false; }
 };
 
+setupPowerButton();
 connectLive({
   display: applyDisplay,
   ibutton: ibuttonToast,

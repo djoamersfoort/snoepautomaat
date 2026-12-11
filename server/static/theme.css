@@ -16,8 +16,10 @@ body[data-theme] { transition: background-color .4s; }
 img.logo { display: block; height: 32px; width: auto; flex: none; align-self: center; object-fit: contain; }
 img.logo:not([src]) { display: none; }
 
-.powerstate { border: 2px solid; border-radius: 999px; padding: 4px 12px; font: 700 13px system-ui, sans-serif;
-  white-space: nowrap; flex: none; cursor: default; }
+.powerstate { appearance: none; background: transparent; border: 2px solid; border-radius: 999px; padding: 4px 12px;
+  font: 700 13px system-ui, sans-serif; white-space: nowrap; flex: none; cursor: pointer; }
+.powerstate:hover { filter: brightness(1.25); }
+.powerstate:disabled { opacity: .6; cursor: wait; }
 .powerstate.on { color: var(--ok, #3ccf7a); border-color: var(--ok, #3ccf7a); }
 .powerstate.off { color: var(--muted, #8b93a1); border-color: var(--muted, #8b93a1); }
 .powerstate[hidden] { display: none; }

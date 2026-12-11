@@ -166,9 +166,16 @@ Arduino actually uses. The 2 minutes is `POWER_COOLDOWN_MS` in the sketch.
 
 What you see:
 
-- **Kiosk:** works as normal. Customers can always pick. If the machine was asleep, the
-  button says "Automaat wordt aangezet…" for those extra seconds.
-- **Admin header:** a label shows **⏻ Aan** or **⏻ Slaapstand**. It's only a status display.
+- **Kiosk:** works as normal. Customers can always pick. **Tapping a product already
+  switches the machine on** (and restarts the 2-minute cooldown), so it starts up while the
+  customer looks at the confirm dialog. When they press **Kies**, the keys are pressed as
+  soon as start-up is done, so most or all of the start-up time is hidden. If it still has
+  to wait, the button says "Automaat wordt aangezet…".
+- **Admin header:** a button shows **⏻ Aan** or **⏻ Slaapstand**, and forces it:
+  - while asleep, click to switch the machine on now. It waits for the start-up time and
+    then stays on for the usual 2 minutes before switching off by itself.
+  - while on, click to switch it off now (asks for confirmation, since a sale that is still
+    dispensing could stop). The next sale switches it on again as normal.
 - **Serial / Toetsenbord command box** (for testing and service): `POWER` shows the state
   (`power: on, off in 95 s` or `power: off`), `POWER ON` switches on for 2 minutes,
   `POWER OFF` switches off now, `POWER BOOT` shows the start-up wait. The Arduino also
@@ -194,7 +201,7 @@ What you see:
 ## API
 
 Kiosk (8080): `GET /api/products`, `GET /api/status` (includes `power`: true, false or null if unknown), `GET /api/display`,
-`POST /api/select {"slot":"A1"}`, `GET /ws`.
+`POST /api/select {"slot":"A1"}`, `POST /api/wake` (switch on early, returns at once), `GET /ws`.
 
 Admin (80, needs the session cookie from `/login`):
 
@@ -205,6 +212,7 @@ Admin (80, needs the session cookie from `/login`):
 | `DELETE /api/slots/A1` | Clear the slot |
 | `PUT /api/settings` `{"theme": "auto"\|"djo"\|"bitlair", "padding_left", "slot_min_width", "power_boot_ms"}` | Settings |
 | `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys (also `POWER` / `POWER ON` / `POWER OFF`) |
+| `POST /api/power` `{"on": true}` | Force the machine on (then off after 2 minutes) or off now |
 | `POST /api/select`, `GET /api/products`, `GET /api/status`, `GET /ws` | As on the kiosk, plus the serial log |
 
 Both WebSockets send `{"type": "ibutton", "ok": true, "number": 3, "new": false, "scans": 7}`

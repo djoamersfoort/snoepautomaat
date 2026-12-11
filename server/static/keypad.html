@@ -92,7 +92,7 @@
   <h1>Snoepautomaat</h1>
   <nav><a href="/">Producten</a><a href="/keypad" class="active">Toetsenbord</a><a href="/screen">Instellingen</a></nav>
   <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
-  <span class="powerstate" id="powerstate" hidden></span>
+  <button type="button" class="powerstate" id="powerstate" hidden></button>
 </header>
 
 <main>
@@ -270,6 +270,7 @@ function toast(msg, good = false) {
 }
 
 render();
+setupPowerButton();
 connect();
 </script>
 </body>

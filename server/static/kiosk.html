@@ -68,7 +68,17 @@ let state = { connected: false, ready: false, busy: false };
 let current = null;      // slot shown in the dialog
 let closeTimer;
 
+// Tapping a product already switches the machine on (and restarts its 2-minute
+// cooldown), so it has started up by the time the customer presses "Kies".
+let lastWake = 0;
+function wakeMachine() {
+  if (Date.now() - lastWake < 20000) return;   // the cooldown is 2 minutes; no need to spam
+  lastWake = Date.now();
+  fetch("/api/wake", { method: "POST" }).catch(() => {});
+}
+
 function openPick(s) {
+  wakeMachine();
   current = s;
   const pic = document.getElementById("pickpic");
   pic.textContent = "";
