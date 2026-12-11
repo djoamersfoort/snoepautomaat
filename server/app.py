@@ -491,6 +491,14 @@ def process_image(data: bytes) -> tuple[bytes, str]:
     try:
         img = Image.open(io.BytesIO(data))
         img = ImageOps.exif_transpose(img)  # phone photos
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            # Cut-out pictures: drop the empty transparent border so the product fills its slot.
+            img = img.convert("RGBA")
+            box = img.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+            if box:
+                pad = round(max(box[2] - box[0], box[3] - box[1]) * 0.04)
+                img = img.crop((max(box[0] - pad, 0), max(box[1] - pad, 0),
+                                min(box[2] + pad, img.width), min(box[3] + pad, img.height)))
         img.thumbnail((IMAGE_MAX_PX, IMAGE_MAX_PX))
     except Exception:
         raise ValueError("Could not read this picture") from None

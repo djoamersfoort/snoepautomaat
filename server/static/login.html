@@ -2,40 +2,57 @@
 <html lang="nl">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Snoepautomaat · Inloggen</title>
-<link rel="stylesheet" href="/static/common.css">
+<title>Inloggen · Snoepautomaat</title>
 <link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/common.css">
 <style>
-  body { align-items: center; justify-content: center; }
-  form { background: var(--panel); border-radius: 18px; padding: 28px; width: min(360px, 92vw); display: flex; flex-direction: column; gap: 6px; }
-  h1 { margin: 0 0 12px; font-size: 22px; }
-  label { font-size: 14px; color: var(--muted); font-weight: 600; margin-top: 8px; }
-  input { background: #0f1115; color: var(--text); border: 1px solid #343a44; border-radius: 10px; padding: 11px 12px; font: 16px system-ui, sans-serif; }
-  input:focus { outline: 2px solid var(--accent); border-color: transparent; }
-  .btn { margin-top: 16px; }
-  .err { color: var(--err); font-size: 14px; }
-  code { background: #0f1115; padding: 2px 6px; border-radius: 6px; }
+  body { overflow: auto; }
+  main { width: 100%; max-width: 1240px; padding: var(--s8) var(--s7); }
+  form { width: min(360px, 100%); }
+  img.logo { height: 32px; margin-bottom: var(--s7); align-self: flex-start; }
+  h1 { font-size: var(--text-display); line-height: 1; letter-spacing: -0.045em; }
+  .sub { margin: var(--s3) 0 var(--s6); color: var(--muted); }
+  .login-error { margin-bottom: var(--s5); padding: var(--s3) 0; border-top: 1px solid var(--danger); border-bottom: 1px solid var(--danger); }
+  .login-error:empty { display: none; }
+  .btn.primary { width: 100%; margin-top: var(--s5); }
+  code { font-size: var(--text-sm); }
+  @media (max-width: 600px) { main { padding: var(--s6) var(--s4); } }
 </style>
 </head>
 <body>
-<form method="post" action="/login">
-  <img class="logo" alt="" style="height: 44px; margin-bottom: 14px; align-self: flex-start">
-  <h1>Snoepautomaat beheer</h1>
-  <div class="err" id="err"></div>
-  <label for="u">Gebruikersnaam</label>
-  <input id="u" name="username" autocomplete="username" autofocus required>
-  <label for="p">Wachtwoord</label>
-  <input id="p" name="password" type="password" autocomplete="current-password" required>
-  <button class="btn primary">Inloggen</button>
-</form>
+<main>
+  <img class="logo" alt="">
+  <form method="post" action="/login" id="login">
+    <h1>Beheer</h1>
+    <p class="sub">Producten, prijzen en instellingen van de snoepautomaat.</p>
+    <p class="field-error login-error" id="err" role="alert"></p>
+    <div class="field">
+      <label for="u">Gebruikersnaam</label>
+      <input class="input" id="u" name="username" autocomplete="username" autofocus required>
+    </div>
+    <div class="field">
+      <label for="p">Wachtwoord</label>
+      <input class="input" id="p" name="password" type="password" autocomplete="current-password" required>
+    </div>
+    <button class="btn primary" id="submit">Inloggen</button>
+  </form>
+</main>
+<script src="/static/icons.js"></script>
+<script src="/static/slots.js"></script>
 <script src="/static/theme.js"></script>
 <script>
 loadDisplay();
 const e = new URLSearchParams(location.search).get("error");
 const box = document.getElementById("err");
-if (e === "nouser") box.innerHTML = "Er is nog geen wachtwoord ingesteld. Voer op de server uit: <code>sudo snoep-set-password</code>";
-else if (e) box.textContent = "Onjuiste gebruikersnaam of wachtwoord.";
+if (e === "nouser") {
+  box.innerHTML = icon("triangle-alert") + "<span>Er is nog geen wachtwoord ingesteld. Voer op de server uit: <code>sudo snoep-set-password</code></span>";
+} else if (e) {
+  box.innerHTML = icon("triangle-alert") + "<span>Gebruikersnaam of wachtwoord klopt niet. Probeer het opnieuw.</span>";
+  document.getElementById("p").setAttribute("aria-invalid", "true");
+}
+document.getElementById("login").addEventListener("submit", () => setBusy(document.getElementById("submit"), true, "Inloggen…"));
 </script>
 </body>
 </html>

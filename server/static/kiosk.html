@@ -2,67 +2,87 @@
 <html lang="nl">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Snoepautomaat</title>
-<link rel="stylesheet" href="/static/common.css">
 <link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/common.css">
 <style>
-  /* --pad-left: part of the screen that is hidden behind the machine's frame (Beheer > Scherm). */
-  :root { --pad-left: 0px; }
+  /* Kiosk: portrait touchscreen in the machine (DESIGN.md §7, kiosk column). */
+  :root { --pad-left: 0px; --text-sm: 15px; --text-body: 23px; --text-lead: 34px; --text-h2: 51px; --control: 64px; }
   html { background: #000; }
+  /* --pad-left: the part of the screen hidden behind the machine's frame (Beheer > Instellingen). */
   body { user-select: none; -webkit-user-select: none; margin-left: var(--pad-left); }
-  /* Touchscreen: no mouse pointer anywhere, also not over buttons. On the machine
-     Ubuntu Frame hides its own pointer too (install.sh). */
+  /* Touchscreen: no pointer anywhere. Ubuntu Frame hides its own pointer too (install.sh). */
   *, *::before, *::after { cursor: none !important; }
-  header.top h1 { font-size: clamp(18px, 3vmin, 28px); }
-  header.top img.logo { height: clamp(28px, 4.5vmin, 52px); }
-  #toast { left: calc(50% + var(--pad-left) / 2); }
 
-  #pick { position: fixed; inset: 0; left: var(--pad-left); background: #000b; display: none; align-items: center; justify-content: center; z-index: 20; padding: 5vmin; }
-  #pick.open { display: flex; }
-  .card { background: var(--panel); border-radius: 22px; width: min(560px, 100%); padding: 24px;
-    display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
-  .card .bigpic { width: 100%; height: min(42vh, 360px); display: flex; align-items: center; justify-content: center; }
-  .card .bigpic img { max-width: 100%; max-height: 100%; object-fit: contain; }
-  .card .bigpic .placeholder { font-size: 120px; font-weight: 800; color: #4a515d; }
-  .card h2 { margin: 6px 0 0; font-size: clamp(24px, 4.5vmin, 40px); max-width: 100%; overflow-wrap: anywhere; }
-  .card .meta { display: flex; gap: 16px; align-items: baseline; }
-  .card .bigprice { font-size: clamp(28px, 5vmin, 44px); font-weight: 800; color: var(--accent); }
-  .card .bigcode { font: 800 clamp(20px, 3.5vmin, 30px) ui-monospace, Menlo, monospace; color: var(--muted); }
-  .card .actions { display: flex; gap: 12px; width: 100%; margin-top: 10px; }
-  .card .actions .btn { flex: 1; font-size: clamp(18px, 3vmin, 26px); padding: 20px; border-radius: 14px; }
-  .card .actions .btn.primary { flex: 2; }
+  .kiosk-head { display: flex; align-items: center; gap: var(--s4); padding: var(--s4) var(--s5); flex: none;
+    border-bottom: 2px solid var(--dominant); }
+  .kiosk-head img.logo { height: 40px; }
+  .kiosk-head h1 { font-size: var(--text-lead); letter-spacing: -0.03em; flex: 1; }
+  .kiosk-head .status { font-size: var(--text-sm); }
+  .kiosk-head .dot { width: 10px; height: 10px; }
+  .machine { padding: var(--s4) var(--s5) var(--s5); gap: var(--s3); }
+  .machine .row { gap: var(--s3); }
+  .slot { padding: var(--s3); gap: var(--s2); }
+  .slot .name { font-size: var(--text-sm); }
+  .slot .price { font-size: var(--text-body); }
+  .banner { font-size: var(--text-sm); }
+  #toast { left: calc(50% + var(--pad-left) / 2); font-size: var(--text-sm); bottom: var(--s6); }
+
+  /* product popup */
+  #pick { left: var(--pad-left); padding: var(--s6); }
+  #pick .dialog { width: min(760px, 100%); padding: var(--s6); display: flex; flex-direction: column; gap: var(--s5); }
+  .bigpic { height: min(40vh, 520px); display: flex; align-items: center; justify-content: center;
+    background: var(--surface); border: 1px solid var(--line); }
+  .bigpic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .bigpic .placeholder { font: 600 160px/1 var(--font); color: var(--line-strong); }
+  .pick-info { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: var(--s2) var(--s5); }
+  .pick-info h2 { font-size: var(--text-h2); line-height: 1.02; letter-spacing: -0.045em; overflow-wrap: anywhere; }
+  .pick-info .price { font: 600 var(--text-lead)/1 var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+  .pick-info .code { grid-column: 1 / -1; font: 500 var(--text-sm)/1 var(--mono); color: var(--muted); }
+  #pick .actions { display: grid; grid-template-columns: 1fr 2fr; gap: var(--s4); margin: 0; padding: 0; border: 0; }
+  #pick .actions .btn { font-size: var(--text-body); }
+  #pick .actions .icon { width: 24px; height: 24px; }
+  .pick-note { display: flex; align-items: center; gap: var(--s2); min-height: 24px; color: var(--muted); font-size: var(--text-sm); }
+  .pick-note .icon { width: 20px; height: 20px; }
 </style>
 </head>
 <body>
-<header class="top">
+<header class="kiosk-head">
   <img class="logo" alt="">
   <h1>De Snoepwinkel</h1>
-  <span class="spacer"></span>
-  <div class="status"><span id="statustext">Verbinden…</span><span class="dot" id="dot"></span></div>
+  <div class="status"><span class="dot" id="dot"></span><span id="statustext">Verbinden</span></div>
 </header>
+<div class="banner" id="offline" role="alert" hidden data-icon="unplug">Geen verbinding met de server. Opnieuw verbinden…</div>
 
-<main class="machine" id="machine"></main>
+<main class="machine" id="machine" aria-label="Vakken"></main>
 
-<div id="pick" role="dialog" aria-modal="true">
-  <div class="card">
+<div class="backdrop" id="pick">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="pickname">
     <div class="bigpic" id="pickpic"></div>
-    <h2 id="pickname"></h2>
-    <div class="meta"><span class="bigprice" id="pickprice"></span><span class="bigcode" id="pickcode"></span></div>
+    <div class="pick-info">
+      <h2 id="pickname"></h2>
+      <span class="price" id="pickprice"></span>
+      <span class="code" id="pickcode"></span>
+    </div>
     <div class="actions">
-      <button class="btn" id="cancel">Terug</button>
+      <button class="btn" id="cancel" data-icon="arrow-left">Terug</button>
       <button class="btn primary" id="choose">Kies</button>
     </div>
+    <div class="pick-note" id="picknote" role="status"></div>
   </div>
 </div>
 
 <div id="toast"></div>
 
+<script src="/static/icons.js"></script>
 <script src="/static/slots.js"></script>
 <script src="/static/theme.js"></script>
 <script>
 const machineEl = document.getElementById("machine");
 const pick = document.getElementById("pick");
+const pickNote = document.getElementById("picknote");
 const chooseBtn = document.getElementById("choose");
 let state = { connected: false, ready: false, busy: false };
 let current = null;      // slot shown in the dialog
@@ -77,44 +97,48 @@ function wakeMachine() {
   fetch("/api/wake", { method: "POST" }).catch(() => {});
 }
 
+const pickModal = makeModal(pick, () => { current = null; clearTimeout(closeTimer); });
+
 function openPick(s) {
   wakeMachine();
   current = s;
   const pic = document.getElementById("pickpic");
   pic.textContent = "";
-  if (s.image) { const img = el("img"); img.src = s.image; img.alt = ""; pic.append(img); }
+  if (s.image) { const img = el("img"); img.src = s.image; img.alt = s.name; pic.append(img); }
   else pic.append(el("span", "placeholder", s.name.slice(0, 1).toUpperCase()));
-  const nameEl = document.getElementById("pickname");
-  nameEl.textContent = s.name;
+  document.getElementById("pickname").textContent = s.name;
   document.getElementById("pickprice").textContent = formatPrice(s.price);
-  document.getElementById("pickcode").textContent = s.code;
+  document.getElementById("pickcode").textContent = `Vak ${s.code}`;
+  pickNote.textContent = "";
   updateChoose();
-  pick.classList.add("open");
+  pickModal.open(chooseBtn);
   armClose(20000);
 }
 
-function closePick() {
-  pick.classList.remove("open");
-  current = null;
-  clearTimeout(closeTimer);
-}
+function closePick() { pickModal.close(); }
 
 function armClose(ms) {
   clearTimeout(closeTimer);
   closeTimer = setTimeout(closePick, ms);
 }
 
-function updateChoose(text) {
+// Primary button: "Kies A1", or why it can't be used. iconName shows progress/result.
+function updateChoose(text, iconName) {
   const ok = state.connected && state.ready;
-  chooseBtn.disabled = !ok || chooseBtn.dataset.sending === "1";
-  chooseBtn.textContent = text || (ok ? `Kies ${current ? current.code : ""}` : "Automaat niet verbonden");
+  chooseBtn.disabled = !ok || chooseBtn.dataset.sending === "1" || iconName === "check";
+  chooseBtn.classList.toggle("busy", iconName === "loader-circle");
+  chooseBtn.classList.toggle("done", iconName === "check");
+  if (!iconName) pickNote.textContent = ok ? "" : "De automaat reageert nu niet. Probeer het over een minuut opnieuw.";
+  chooseBtn.innerHTML = iconName ? icon(iconName) : "";
+  chooseBtn.append(el("span", "", text || (ok ? `Kies ${current ? current.code : ""}` : "Automaat niet verbonden")));
 }
 
 chooseBtn.onclick = async () => {
   if (!current) return;
   const s = current;
   chooseBtn.dataset.sending = "1";
-  updateChoose(state.power === false ? "Automaat wordt aangezet…" : "Bezig…");
+  updateChoose(state.power === false ? "Automaat aanzetten…" : "Bezig…", "loader-circle");
+  pickNote.textContent = "";
   try {
     const res = await fetch("/api/select", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -122,10 +146,12 @@ chooseBtn.onclick = async () => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    updateChoose(`✓ ${s.code} gekozen`);
-    armClose(1500);
+    updateChoose(`${s.code} gekozen`, "check");
+    pickNote.textContent = "De automaat geeft je keuze uit.";
+    armClose(2500);
   } catch (e) {
-    toast("Kiezen lukte niet: " + e.message);
+    pickNote.textContent = "";
+    toast(`${s.code} kiezen lukte niet: ${e.message}. Probeer het opnieuw.`, "error");
     updateChoose();
   } finally {
     chooseBtn.dataset.sending = "";
@@ -133,7 +159,6 @@ chooseBtn.onclick = async () => {
 };
 
 document.getElementById("cancel").onclick = closePick;
-pick.onclick = (e) => { if (e.target === pick) closePick(); };
 
 connectLive({
   display: (d) => applyDisplay(d, { kiosk: true }),
@@ -141,7 +166,7 @@ connectLive({
   state: (s) => {
     state = s;
     showState(s);
-    if (current && !chooseBtn.dataset.sending) updateChoose();
+    if (current && !chooseBtn.dataset.sending && !chooseBtn.classList.contains("done")) updateChoose();
   },
   products: (data) => {
     renderMachine(machineEl, data, openPick);
@@ -153,7 +178,8 @@ connectLive({
   close: () => {
     state = { connected: false };
     showState(state);
-    document.getElementById("statustext").textContent = "Server niet bereikbaar…";
+    setOffline(true);
+    document.getElementById("statustext").textContent = "Geen verbinding";
   },
 });
 </script>

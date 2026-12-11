@@ -1,25 +1,37 @@
-/* Themes, picked by the server from the space state (or forced in Beheer > Scherm).
-   body[data-theme] beats :root, so these override the defaults in every page. */
+/* Colour schemes (DESIGN.md §4). The server picks one from the space state, or an
+   admin forces it (Beheer > Instellingen). body[data-theme] beats :root.
+   Values are plain hex (not color-mix) so the kiosk browser always gets them. */
 
-body[data-theme="djo"] {          /* blue */
-  --bg: #0a1222; --panel: #111d35; --panel-2: #152440; --key: #1c2f52; --key-hi: #263d68;
-  --line: #22385d; --muted: #8fa4c6; --accent: #3d9bff; --accent-text: #03142e;
-  --empty: #0d1628;
+:root, body[data-theme="bitlair"] {   /* Bitlair: near-black, orange (logo #fc5d1d) */
+  --bg: #0b0b0c;
+  --ink: #ededed;
+  --dominant: #fc5d1d;
+  --on-dominant: #0b0b0c;
+  --muted: #979797;
+  --line: #2b2b2b;
+  --line-strong: #414142;
+  --surface: #141414;
+  --surface-2: #1d1d1e;
 }
-body[data-theme="bitlair"] {      /* orange, Bitlair logo colour */
-  --bg: #121010; --panel: #1d1817; --panel-2: #241e1c; --key: #302825; --key-hi: #3e3330;
-  --line: #3b2f2a; --muted: #a8968f; --accent: #fc5d1d; --accent-text: #1c0700;
-  --empty: #171312;
+
+body[data-theme="djo"] {              /* DJO: blue-black, blue */
+  --bg: #0a0d14;
+  --ink: #e8edf5;
+  --dominant: #4c8dff;
+  --on-dominant: #0a0d14;
+  --muted: #9498a0;
+  --line: #292c34;
+  --line-strong: #3f434a;
+  --surface: #13161d;
+  --surface-2: #1c1f26;
 }
-body[data-theme] { transition: background-color .4s; }
 
-img.logo { display: block; height: 32px; width: auto; flex: none; align-self: center; object-fit: contain; }
-img.logo:not([src]) { display: none; }
+:root {                               /* the same in both schemes */
+  --accent: #3ddc97;
+  --ok: #3ddc97;
+  --warn: #f2b33d;
+  --danger: #ff5a6a;
+}
 
-.powerstate { appearance: none; background: transparent; border: 2px solid; border-radius: 999px; padding: 4px 12px;
-  font: 700 13px system-ui, sans-serif; white-space: nowrap; flex: none; cursor: pointer; }
-.powerstate:hover { filter: brightness(1.25); }
-.powerstate:disabled { opacity: .6; cursor: wait; }
-.powerstate.on { color: var(--ok, #3ccf7a); border-color: var(--ok, #3ccf7a); }
-.powerstate.off { color: var(--muted, #8b93a1); border-color: var(--muted, #8b93a1); }
-.powerstate[hidden] { display: none; }
+img.logo { display: block; height: 24px; width: auto; flex: none; align-self: center; object-fit: contain; }
+img.logo:not([src]) { visibility: hidden; }

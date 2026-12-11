@@ -24,27 +24,30 @@ function applyDisplay(d, { kiosk = false } = {}) {
 let powerBusy = false;
 
 function updatePowerState(s) {
-  const el = document.getElementById("powerstate");
-  if (!el) return;
-  el.hidden = !(s.connected && s.power != null);   // unknown or old firmware: hidden
-  if (el.hidden || powerBusy) return;
-  el.className = "powerstate " + (s.power ? "on" : "off");
-  el.textContent = s.power ? "⏻ Aan" : "⏻ Slaapstand";
-  el.dataset.power = s.power ? "1" : "0";
-  el.title = s.power
-    ? "Staat aan, gaat 2 minuten na de laatste keuze vanzelf uit. Klik om nu uit te zetten."
-    : "Staat uit, gaat vanzelf aan bij een keuze. Klik om nu aan te zetten (2 minuten)."
+  const btn = document.getElementById("powerstate");
+  if (!btn) return;
+  btn.hidden = !(s.connected && s.power != null);   // unknown or old firmware: hidden
+  if (btn.hidden || powerBusy) return;
+  btn.className = "btn powerstate" + (s.power ? " on" : "");
+  btn.innerHTML = icon("power") + `<span>${s.power ? "Automaat aan" : "Slaapstand"}</span>`;
+  btn.dataset.power = s.power ? "1" : "0";
+  btn.title = s.power
+    ? "Gaat 2 minuten na de laatste keuze vanzelf uit. Klik om nu uit te zetten."
+    : "Gaat vanzelf aan bij een keuze. Klik om nu aan te zetten (2 minuten).";
 }
 
 function setupPowerButton() {
-  const el = document.getElementById("powerstate");
-  if (!el) return;
-  el.onclick = async () => {
-    const turnOn = el.dataset.power !== "1";
-    if (!turnOn && !confirm("Snoepautomaat nu uitzetten? Een keuze die nog wordt uitgegeven kan dan stoppen.")) return;
+  const btn = document.getElementById("powerstate");
+  if (!btn) return;
+  btn.onclick = async () => {
+    const turnOn = btn.dataset.power !== "1";
+    if (!turnOn && !(await confirmDialog({
+      title: "Automaat uitzetten?",
+      body: "De stroom gaat er nu af. Een keuze die nog wordt uitgegeven, stopt dan halverwege. De volgende keuze zet hem weer aan.",
+      confirmLabel: "Nu uitzetten",
+    }))) return;
     powerBusy = true;
-    el.disabled = true;
-    el.textContent = turnOn ? "⏻ Aanzetten…" : "⏻ Uitzetten…";
+    setBusy(btn, true, turnOn ? "Aanzetten…" : "Uitzetten…");
     try {
       const res = await fetch("/api/power", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: turnOn }),
@@ -52,14 +55,14 @@ function setupPowerButton() {
       if (res.status === 401) { location.href = "/login"; return; }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      el.dataset.power = data.power ? "1" : "0";
+      btn.dataset.power = data.power ? "1" : "0";
+      toast(data.power ? "Automaat staat aan, 2 minuten" : "Automaat staat uit", "good", "power");
     } catch (e) {
-      typeof toast === "function" ? toast(e.message) : alert(e.message);
+      toast(`${turnOn ? "Aanzetten" : "Uitzetten"} lukte niet: ${e.message}`, "error");
     } finally {
       powerBusy = false;
-      el.disabled = false;
-      const on = el.dataset.power === "1";
-      updatePowerState({ connected: true, power: on });
+      setBusy(btn, false);
+      updatePowerState({ connected: true, power: btn.dataset.power === "1" });
     }
   };
 }
