@@ -1,0 +1,10 @@
+#!/bin/sh
+# Login shell for "bank": like bank.bitlair.nl, ssh goes straight into RevBank.
+#   ssh bank@host -- 'barcode; username'   -> one command line, then exit
+#   ssh -t bank@host                        -> interactive RevBank shell
+cd "$HOME" || exit 1
+export LANG=C.UTF-8
+if [ -n "$SSH_ORIGINAL_COMMAND" ]; then
+  exec /opt/revbank/revbank -c "$SSH_ORIGINAL_COMMAND"
+fi
+exec /opt/revbank/revbank

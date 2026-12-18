@@ -53,6 +53,7 @@
   #log .ok { color: var(--ok); }
   #log .err { color: var(--danger); }
   #log .sys { color: var(--muted); }
+  #log .sale { color: var(--ink); font-weight: 500; }
   #log .empty { color: var(--muted); font-family: var(--font); }
   .raw { display: flex; gap: var(--s2); padding: var(--s3); border-top: 1px solid var(--line); }
   .raw .input { text-transform: uppercase; }
@@ -63,6 +64,7 @@
   <a class="brand" href="/"><img class="logo" alt=""><span>Snoepautomaat</span></a>
   <nav aria-label="Beheer">
     <a href="/" data-icon="package"><span>Producten</span></a>
+    <a href="/sales" data-icon="receipt"><span>Verkopen</span></a>
     <a href="/keypad" data-icon="keyboard" aria-current="page"><span>Toetsenbord</span></a>
     <a href="/screen" data-icon="sliders-horizontal"><span>Instellingen</span></a>
   </nav>
@@ -230,6 +232,7 @@ connectLive({
     requestAnimationFrame(() => (logEl.scrollTop = logEl.scrollHeight));
   },
   line: addLog,
+  notice: (ev) => toast(ev.text, ev.level === "error" ? "error" : "info"),
   close: () => { $("statustext").textContent = "Geen verbinding"; $("dot").className = "dot"; },
 });
 </script>

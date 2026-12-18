@@ -26,6 +26,9 @@ Settings (command line flag or environment variable):
   --baud        SNOEP_BAUD        default 115200
   --data        SNOEP_DATA        products, pictures and login, default ./data
   --mqtt        SNOEP_MQTT        MQTT broker for the space state, default mqtt.bitlair.nl ("" = off)
+  --revbank     SNOEP_REVBANK     RevBank over ssh for prices and payment, e.g. bank@bank.bitlair.nl ("" = off)
+  --revbank-port SNOEP_REVBANK_PORT  ssh port, default 22
+  --revbank-key SNOEP_REVBANK_KEY   ssh private key, default: the service user's ~/.ssh keys
 
 Theme: blue DJO theme while the DJO space state is open, orange Bitlair theme
 otherwise. Can be forced in the admin portal (Scherm), where the kiosk's left
@@ -56,6 +59,9 @@ from pathlib import Path
 
 import serial
 from aiohttp import WSMsgType, web
+
+import barcodes
+from revbank import RevBank, RevBankError, SAFE_WORD
 
 try:
     from PIL import Image, ImageOps
@@ -215,7 +221,8 @@ class Machine:
                 time.sleep(2)
                 continue
             try:
-                ser = serial.Serial(port, self.baud, timeout=0.3)
+                # write_timeout: a hung device must never block the server
+                ser = serial.Serial(port, self.baud, timeout=0.3, write_timeout=2)
             except (serial.SerialException, OSError) as e:
                 if last_error != str(e):
                     log.warning("Cannot open %s: %s", port, e)
@@ -257,7 +264,7 @@ class Machine:
             setattr(self, k, v)
         self.broadcast(self.state())
         if self.ready and not was_ready:
-            if self.power is None:
+            if self.power is None or self.power_boot_ms is None:
                 # Boards that reset print "power: ..." at boot; ask the others.
                 asyncio.ensure_future(self._query_power())  # also syncs the start-up wait
             else:
@@ -348,8 +355,9 @@ class Machine:
                 self._set_state(dict(busy=True, current=line))
                 self._event("tx", line)
                 try:
-                    self.ser.write((line + "\n").encode())
-                    self.ser.flush()
+                    # In a thread: a write must never block the event loop. No flush():
+                    # tcdrain() waits forever when the device stops reading.
+                    await self.loop.run_in_executor(None, self.ser.write, (line + "\n").encode())
                     await asyncio.wait_for(fut, 8 + self._boot_wait_s() + n_keys * SECONDS_PER_KEY * 1.5)
                 except asyncio.TimeoutError:
                     self._event("sys", "Timeout waiting for the Arduino")
@@ -384,6 +392,19 @@ class Machine:
                 raise CommandError("The Arduino firmware has no power relay support (update the sketch)", 501)
             raise CommandError(next((l.strip() for l in lines if l.strip()), "No answer from the Arduino"), 422)
         return {"ok": True, "power": on}
+
+    def abort_pending(self) -> None:
+        """Cancel a command the Arduino may still carry out (after a timeout): close
+        the port. The reader thread reopens it, and boards with auto-reset (Uno,
+        Nano/FTDI) restart on open, which drops anything still in their input."""
+        ser = self.ser
+        if ser is not None:
+            log.warning("Resetting the Arduino connection to cancel a pending command")
+            self._event("sys", "Verbinding met de Arduino opnieuw opgezet om de opdracht te annuleren")
+            try:
+                ser.close()
+            except Exception:
+                pass
 
     def wake(self) -> str:
         """Switch the machine on early (kiosk: a product was tapped), so it has started up
@@ -514,6 +535,7 @@ class Store:
     """Products per slot, kept in <data>/products.json, pictures in <data>/images/."""
 
     def __init__(self, data_dir: Path):
+        self.revbank = False   # prices from RevBank (set in serve())
         self.images = data_dir / "images"
         self.images.mkdir(parents=True, exist_ok=True)
         self.path = data_dir / "products.json"
@@ -536,17 +558,44 @@ class Store:
         p = self.slots.get(code, {})
         name = p.get("name", "")
         soldout = bool(p.get("soldout"))
+        barcode = p.get("barcode", "")
+        rb = p.get("revbank") or {}
+        unavailable = None
+        if self.revbank:
+            # With RevBank the price always comes from RevBank. Products without a
+            # barcode (or one RevBank doesn't know) can't be sold for now.
+            price = rb.get("price")
+            if name and not soldout:
+                if not barcode:
+                    unavailable = "Geen barcode"
+                elif rb.get("error"):
+                    unavailable = rb["error"]
+                elif price is None:
+                    unavailable = "Prijs wordt opgehaald"
+        else:
+            price = p.get("price")
         return {
-            "code": code, "name": name, "price": p.get("price"),
+            "code": code, "name": name, "price": price,
             "image": f"/images/{p['image']}" if p.get("image") else None,
             "soldout": soldout, "keys": p.get("keys") or code,
             "custom_keys": bool(p.get("keys")),
-            "empty": not name or soldout,
+            "barcode": barcode, "revbank_name": rb.get("name"), "revbank_checked": rb.get("checked"),
+            "unavailable": unavailable,
+            "empty": not name or soldout or bool(unavailable),
         }
+
+    def barcodes(self) -> dict[str, str]:
+        return {c: p["barcode"] for c, p in self.slots.items() if p.get("barcode")}
+
+    def set_revbank(self, code: str, info: dict) -> None:
+        p = self.slots.get(code)
+        if p is not None and p.get("barcode"):
+            p["revbank"] = info
+            self._save()
 
     def public(self) -> dict:
         return {
-            "type": "products",
+            "type": "products", "revbank": self.revbank,
             "rows": [{"row": r, "slots": [f"{r}{n}" for n in nums]} for r, nums in ROWS],
             "slots": {c: self.slot(c) for c in SLOT_CODES},
         }
@@ -568,6 +617,16 @@ class Store:
                 p["price"] = price
         if "soldout" in data:
             p["soldout"] = bool(data["soldout"])
+        if "barcode" in data:
+            barcode = str(data["barcode"] or "").strip()
+            if barcode and not SAFE_WORD.match(barcode):
+                raise ValueError("Barcode may not contain spaces, ';' or quotes")
+            if barcode != p.get("barcode", ""):
+                p.pop("revbank", None)          # price is looked up again
+            if barcode:
+                p["barcode"] = barcode
+            else:
+                p.pop("barcode", None)
         if "keys" in data:
             keys = str(data["keys"] or "").strip().upper()
             if keys and keys != code:
@@ -603,6 +662,171 @@ class Store:
         self.slots.pop(code, None)
         self._save()
         return self.slot(code)
+
+
+# ---- RevBank: prices and paying -----------------------------------------------------
+PRICE_REFRESH_S = 15 * 60
+
+
+class Shop:
+    """Sells through RevBank: prices come from RevBank, a sale is paid in RevBank
+    before the machine presses the keys, and undone when pressing fails."""
+
+    def __init__(self, rb: RevBank | None, store: Store, machine: Machine, data_dir: Path):
+        self.rb = rb
+        self.store = store
+        self.machine = machine
+        self.sales_log = data_dir / "sales.jsonl"
+        self.lock = asyncio.Lock()          # one sale at a time
+        self.refreshed: float | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.rb is not None
+
+    def _changed(self) -> None:
+        self.machine.broadcast(self.store.public())
+
+    def _record(self, status: str, text: str, level: str = "sale", **fields) -> None:
+        entry = {"t": time.time(), "status": status, **fields}
+        with self.sales_log.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        (log.error if level == "err" else log.info)("Sale: %s", text)
+        self.machine._event(level, text)
+        self.machine.broadcast({"type": "sales"}, admin_only=True)
+        if level == "err":
+            self.machine.broadcast({"type": "notice", "level": "error", "text": text}, admin_only=True)
+
+    async def check_price(self, code: str, broadcast: bool = True) -> dict:
+        barcode = self.store.barcodes().get(code)
+        if not (self.rb and barcode):
+            return self.store.slot(code)
+        info = {"checked": time.time()}
+        try:
+            info.update(await self.rb.lookup(barcode))
+        except RevBankError as e:
+            if e.kind == "unreachable":   # keep the last known price
+                old = (self.store.slots.get(code) or {}).get("revbank") or {}
+                info.update({k: old[k] for k in ("price", "name") if k in old})
+                if "price" not in info:
+                    info["error"] = "RevBank niet bereikbaar"
+            else:
+                info["error"] = "Barcode onbekend in RevBank" if e.kind == "unknown_product" else str(e)
+        self.store.set_revbank(code, info)
+        if broadcast:
+            self._changed()
+        return self.store.slot(code)
+
+    async def refresh_prices(self) -> None:
+        for code in list(self.store.barcodes()):
+            await self.check_price(code, broadcast=False)
+        self.refreshed = time.time()
+        self._changed()
+
+    async def run(self) -> None:
+        """Background: prices every 15 minutes, user names ready for the kiosk."""
+        await asyncio.sleep(3)
+        while True:
+            try:
+                await self.refresh_prices()
+                await self.rb.users()
+            except Exception as e:   # never let the loop die
+                log.warning("RevBank refresh failed: %s", e)
+            await asyncio.sleep(PRICE_REFRESH_S)
+
+    async def buy(self, code: str, user: str) -> dict:
+        slot = self.store.slot(code)
+        if not slot["name"] or slot["soldout"]:
+            raise CommandError(f"Vak {code} is leeg", 409)
+        if slot["unavailable"]:
+            raise CommandError("Dit product is tijdelijk niet beschikbaar", 409)
+        names = {n.lower(): n for n in await self.rb.users()}
+        account = names.get(user.strip().lower())
+        if not account:
+            raise CommandError(f"Gebruiker {user} bestaat niet in RevBank", 404)
+        async with self.lock:
+            m = self.machine
+            if not (m.connected and m.ready):
+                raise CommandError("De automaat is niet verbonden. Er is niets afgeschreven.", 503)
+            base = dict(slot=code, name=slot["name"], barcode=slot["barcode"], user=account, price=slot["price"])
+            try:
+                paid = await self.rb.pay(slot["barcode"], account)
+            except RevBankError as e:
+                self._record("not_paid", f"{code} niet betaald door {account}: {e}", **base, reason=str(e))
+                raise CommandError(str(e), 503 if e.kind == "unreachable" else 402) from None
+            tid = paid["transaction_id"]
+            self._record("paid", f"{code} betaald door {account} (transactie {tid})", **base, transaction_id=tid)
+            try:
+                await m.send(slot["keys"])
+            except CommandError as e:
+                if e.status == 504:
+                    # Timed out: the Arduino may still press the keys later. Reset it
+                    # first, so a refunded sale can't be dispensed after all.
+                    m.abort_pending()
+                try:
+                    undo_tid = await self.rb.undo(tid)
+                except RevBankError as e2:
+                    self._record("refund_failed",
+                                 f"{code}: automaat reageerde niet ({e}) en terugboeken van transactie {tid} "
+                                 f"voor {account} lukte niet ({e2}). Draai dit handmatig terug in RevBank.",
+                                 "err", **base, transaction_id=tid)
+                    raise CommandError(f"De automaat reageerde niet en terugboeken lukte niet. Meld transactie "
+                                       f"{tid} bij een beheerder.", 502) from None
+                self._record("refunded", f"{code}: automaat reageerde niet ({e}), transactie {tid} "
+                             f"teruggeboekt voor {account} (undo {undo_tid})", **base,
+                             transaction_id=tid, undo_transaction_id=undo_tid)
+                raise CommandError("De automaat reageerde niet. Je betaling is teruggeboekt.", 502) from None
+            self._record("done", f"{code} uitgegeven aan {account}", **base, transaction_id=tid)
+            return {"ok": True, "slot": code, "account": account, "transaction_id": tid, "price": slot["price"]}
+
+    # -- admin: recent sales, undo (for development and mistakes) --
+    def _read_log(self) -> list[dict]:
+        try:
+            lines = self.sales_log.read_text().splitlines()
+        except FileNotFoundError:
+            return []
+        out = []
+        for line in lines[-2000:]:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+        return out
+
+    def recent_sales(self, limit: int = 25) -> list[dict]:
+        """Kiosk transactions, newest first, with their latest status."""
+        sales: dict[str, dict] = {}
+        for e in self._read_log():
+            tid = e.get("transaction_id")
+            if not tid:
+                continue
+            sale = sales.setdefault(tid, {"transaction_id": tid, "t": e["t"]})
+            sale.update({k: e[k] for k in ("slot", "name", "user", "price") if k in e})
+            sale["status"] = e["status"]
+            if e.get("undo_transaction_id"):
+                sale["undo_transaction_id"] = e["undo_transaction_id"]
+        newest = sorted(sales.values(), key=lambda s: s["t"], reverse=True)[:limit]
+        for sale in newest:
+            sale["undoable"] = sale["status"] in ("paid", "done", "refund_failed")
+        return newest
+
+    async def undo_sale(self, tid: str) -> dict:
+        """Undo a kiosk transaction in RevBank. Only ids from our own sales log."""
+        sale = next((s for s in self.recent_sales(limit=10_000) if s["transaction_id"] == tid), None)
+        if sale is None:
+            raise CommandError(f"Transactie {tid} is geen verkoop van de automaat", 404)
+        if not sale["undoable"]:
+            raise CommandError(f"Transactie {tid} is al teruggedraaid", 409)
+        async with self.lock:
+            try:
+                undo_tid = await self.rb.undo(tid)
+            except RevBankError as e:
+                raise CommandError(str(e), 503 if e.kind == "unreachable" else 409) from None
+        self._record("undone", f"Transactie {tid} ({sale.get('slot')}, {sale.get('user')}) teruggedraaid "
+                     f"in de beheerpagina (undo {undo_tid})", transaction_id=tid, undo_transaction_id=undo_tid,
+                     **{k: sale[k] for k in ("slot", "name", "user", "price") if k in sale})
+        self.machine.broadcast({"type": "sales"}, admin_only=True)
+        return {"ok": True, "transaction_id": tid, "undo_transaction_id": undo_tid}
 
 
 # ---- display settings + space state -----------------------------------------------
@@ -829,6 +1053,12 @@ async def products(request: web.Request) -> web.Response:
     return web.json_response(request.app["store"].public())
 
 
+async def revbank_status(request: web.Request) -> web.Response:
+    shop: Shop = request.app["shop"]
+    return web.json_response({"ok": True, "enabled": shop.enabled, "refreshed": shop.refreshed,
+                              "target": shop.rb.target if shop.rb else None})
+
+
 async def select(request: web.Request) -> web.Response:
     """Press the keys for a slot. The only thing the kiosk can do."""
     body = await read_json(request)
@@ -836,10 +1066,96 @@ async def select(request: web.Request) -> web.Response:
     if code not in SLOT_CODES:
         return json_error(f"No slot {code}", 404)
     slot = request.app["store"].slot(code)
-    if slot["empty"] and not request.app["admin"]:
-        return json_error(f"Slot {code} is empty", 409)
+    if not request.app["admin"]:
+        if request.app["shop"].enabled:   # the kiosk sells through RevBank only
+            return json_error("Betaal via RevBank", 403)
+        if slot["empty"]:
+            return json_error(f"Slot {code} is empty", 409)
     try:
         return web.json_response(await request.app["machine"].send(slot["keys"]))
+    except CommandError as e:
+        return json_error(str(e), e.status)
+
+
+async def users(request: web.Request) -> web.Response:
+    shop: Shop = request.app["shop"]
+    if not shop.enabled:
+        return json_error("RevBank is not configured", 404)
+    try:
+        return web.json_response({"ok": True, "users": await shop.rb.users()})
+    except RevBankError as e:
+        return json_error(str(e), 503)
+
+
+async def buy(request: web.Request) -> web.Response:
+    """Kiosk: pay in RevBank, then press the keys (undone when that fails)."""
+    shop: Shop = request.app["shop"]
+    if not shop.enabled:
+        return json_error("RevBank is not configured", 404)
+    body = await read_json(request)
+    code = str(body.get("slot", "")).upper()
+    user = str(body.get("user", ""))
+    if code not in SLOT_CODES:
+        return json_error(f"No slot {code}", 404)
+    try:
+        return web.json_response(await shop.buy(code, user))
+    except CommandError as e:
+        return json_error(str(e), e.status)
+    except RevBankError as e:
+        return json_error(str(e), 503)
+
+
+async def decode_barcode(request: web.Request) -> web.Response:
+    """Admin: read barcodes / QR codes from a phone photo."""
+    post = await request.post()
+    f = post.get("image")
+    if not isinstance(f, web.FileField):
+        return json_error('Expected a file field named "image"', 400)
+    data = f.file.read()
+    try:
+        codes = await asyncio.get_running_loop().run_in_executor(None, barcodes.decode, data)
+    except ValueError:
+        return json_error("Deze foto kon niet gelezen worden", 400)
+    except RuntimeError as e:
+        return json_error(str(e), 501)
+    return web.json_response({"ok": True, "codes": codes})
+
+
+async def lookup_barcode(request: web.Request) -> web.Response:
+    """Admin: price and name RevBank has for a barcode (before saving)."""
+    shop: Shop = request.app["shop"]
+    if not shop.enabled:
+        return json_error("RevBank is not configured", 404)
+    try:
+        return web.json_response({"ok": True, **await shop.rb.lookup(request.query.get("barcode", ""))})
+    except RevBankError as e:
+        return json_error(str(e), 503 if e.kind == "unreachable" else 404 if e.kind == "unknown_product" else 400)
+
+
+async def refresh_revbank(request: web.Request) -> web.Response:
+    shop: Shop = request.app["shop"]
+    if not shop.enabled:
+        return json_error("RevBank is not configured", 404)
+    await shop.refresh_prices()
+    try:
+        n = len(await shop.rb.users(refresh=True))
+    except RevBankError as e:
+        return json_error(str(e), 503)
+    return web.json_response({"ok": True, "users": n, "refreshed": shop.refreshed})
+
+
+async def sales(request: web.Request) -> web.Response:
+    shop: Shop = request.app["shop"]
+    return web.json_response({"ok": True, "enabled": shop.enabled, "sales": shop.recent_sales()})
+
+
+async def undo_sale(request: web.Request) -> web.Response:
+    shop: Shop = request.app["shop"]
+    if not shop.enabled:
+        return json_error("RevBank is not configured", 404)
+    body = await read_json(request)
+    try:
+        return web.json_response(await shop.undo_sale(str(body.get("transaction_id", ""))))
     except CommandError as e:
         return json_error(str(e), e.status)
 
@@ -897,10 +1213,16 @@ def changed(request: web.Request, slot: dict) -> web.Response:
 async def update_slot(request: web.Request) -> web.Response:
     code = slot_code(request)
     body = await read_json(request)
+    store: Store = request.app["store"]
+    before = store.slot(code)["barcode"]
     try:
-        return changed(request, request.app["store"].update(code, body))
+        slot = store.update(code, body)
     except ValueError as e:
         return json_error(str(e), 400)
+    shop: Shop = request.app["shop"]
+    if shop.enabled and slot["barcode"] and slot["barcode"] != before:
+        slot = await shop.check_price(code, broadcast=False)   # price straight away
+    return changed(request, slot)
 
 
 async def clear_slot(request: web.Request) -> web.Response:
@@ -1002,9 +1324,9 @@ async def revalidate_static(request: web.Request, response: web.StreamResponse) 
         response.headers["Cache-Control"] = "no-cache"
 
 
-def make_kiosk_app(machine: Machine, store: Store, disp: Display) -> web.Application:
+def make_kiosk_app(machine: Machine, store: Store, disp: Display, shop: Shop) -> web.Application:
     app = web.Application()
-    app.update(machine=machine, store=store, display=disp, admin=False)
+    app.update(machine=machine, store=store, display=disp, shop=shop, admin=False)
     app.on_response_prepare.append(revalidate_static)
     app.router.add_get("/", page("kiosk.html"))
     app.router.add_get("/api/status", status)
@@ -1012,15 +1334,17 @@ def make_kiosk_app(machine: Machine, store: Store, disp: Display) -> web.Applica
     app.router.add_get("/api/display", display)
     app.router.add_post("/api/select", select)
     app.router.add_post("/api/wake", wake)
+    app.router.add_get("/api/users", users)
+    app.router.add_post("/api/buy", buy)
     app.router.add_get("/ws", websocket(admin=False))
     app.router.add_static("/static", STATIC_DIR)
     app.router.add_static("/images", store.images)
     return app
 
 
-def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth) -> web.Application:
+def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth, shop: Shop) -> web.Application:
     app = web.Application(middlewares=[require_login], client_max_size=UPLOAD_MAX_BYTES)
-    app.update(machine=machine, store=store, display=disp, auth=auth, admin=True)
+    app.update(machine=machine, store=store, display=disp, auth=auth, shop=shop, admin=True)
     app.on_response_prepare.append(revalidate_static)
     app.router.add_get("/login", login_page)
     app.router.add_post("/login", login)
@@ -1028,6 +1352,9 @@ def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth) ->
     app.router.add_get("/", page("admin.html"))
     app.router.add_get("/keypad", page("keypad.html"))
     app.router.add_get("/screen", page("screen.html"))
+    app.router.add_get("/sales", page("sales.html"))
+    app.router.add_get("/api/sales", sales)
+    app.router.add_post("/api/sales/undo", undo_sale)
     app.router.add_get("/api/display", display)
     app.router.add_put("/api/settings", update_settings)
     app.router.add_get("/api/status", status)
@@ -1039,6 +1366,10 @@ def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth) ->
     app.router.add_post("/api/select", select)
     app.router.add_post("/api/send", send_raw)
     app.router.add_post("/api/power", set_power)
+    app.router.add_post("/api/barcode/decode", decode_barcode)
+    app.router.add_get("/api/revbank", revbank_status)
+    app.router.add_get("/api/revbank/lookup", lookup_barcode)
+    app.router.add_post("/api/revbank/refresh", refresh_revbank)
     app.router.add_get("/ws", websocket(admin=True))
     app.router.add_static("/static", STATIC_DIR)
     app.router.add_static("/images", store.images)
@@ -1057,10 +1388,18 @@ async def serve(args: argparse.Namespace) -> None:
         log.warning("No admin password set yet; run: %s set-password", sys.argv[0])
     machine.start(loop)
     disp.start_mqtt(args.mqtt, loop)
+    rb = None
+    if args.revbank:
+        rb = RevBank(args.revbank, args.revbank_port, args.revbank_key, data / "revbank_known_hosts")
+        store.revbank = True
+        log.info("RevBank: %s (port %d)", args.revbank, args.revbank_port)
+    shop = Shop(rb, store, machine, data)
+    if rb:
+        refresher = asyncio.create_task(shop.run())
 
-    sites = [(make_kiosk_app(machine, store, disp), args.host, args.port, "Kiosk")]
+    sites = [(make_kiosk_app(machine, store, disp, shop), args.host, args.port, "Kiosk")]
     if args.admin_port:
-        sites.append((make_admin_app(machine, store, disp, auth), args.admin_host, args.admin_port, "Admin"))
+        sites.append((make_admin_app(machine, store, disp, auth, shop), args.admin_host, args.admin_port, "Admin"))
     runners = []
     for app, host, port, label in sites:
         runner = web.AppRunner(app)
@@ -1109,6 +1448,11 @@ def main() -> None:
     p.add_argument("--mqtt", default=env("SNOEP_MQTT", "mqtt.bitlair.nl"),
                    help='MQTT broker for the space state ("" = off)')
     p.add_argument("--data", default=default_data, help="folder for products, pictures and login")
+    p.add_argument("--revbank", default=env("SNOEP_REVBANK", ""),
+                   help='RevBank ssh target for prices and payment, e.g. bank@bank.bitlair.nl ("" = off)')
+    p.add_argument("--revbank-port", type=int, default=int(env("SNOEP_REVBANK_PORT", "22")))
+    p.add_argument("--revbank-key", default=env("SNOEP_REVBANK_KEY", ""),
+                   help="ssh private key for RevBank (default: ~/.ssh keys of the service user)")
     p.add_argument("--user", default="admin", help="username for set-password")
     args = p.parse_args()
 

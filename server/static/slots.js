@@ -27,7 +27,8 @@ function renderMachine(container, data, onClick, admin = false) {
     const wide = row.slots.length <= 4;
     for (const code of row.slots) {
       const s = data.slots[code];
-      const b = el("button", "slot" + (wide ? " wide" : "") + (s.empty ? " empty" : "") + (s.soldout ? " soldout" : ""));
+      const b = el("button", "slot" + (wide ? " wide" : "") + (s.empty ? " empty" : "") + (s.soldout ? " soldout" : "")
+        + (s.unavailable ? " unavailable" : ""));
       b.type = "button";
       b.dataset.code = code;
       b.append(el("span", "code", code));
@@ -53,11 +54,15 @@ function renderMachine(container, data, onClick, admin = false) {
       b.append(pic);
 
       if (s.name && (!s.empty || admin)) b.append(el("span", "name", s.name));
-      const priceText = s.soldout ? "Uitverkocht" : !s.name ? "Leeg" : formatPrice(s.price);
-      b.append(el("span", "price", priceText));
+      const priceText = s.soldout ? "Uitverkocht" : !s.name ? "Leeg"
+        : s.unavailable ? (admin ? s.unavailable : "Niet beschikbaar") : formatPrice(s.price);
+      const price = el("span", "price");
+      if (s.unavailable && admin) price.innerHTML = icon("triangle-alert");
+      price.append(priceText);
+      b.append(price);
 
       b.setAttribute("aria-label", s.name
-        ? `${code}: ${s.name}, ${s.soldout ? "uitverkocht" : formatPrice(s.price) || "geen prijs"}`
+        ? `${code}: ${s.name}, ${s.soldout ? "uitverkocht" : s.unavailable ? "niet beschikbaar: " + s.unavailable : formatPrice(s.price) || "geen prijs"}`
         : `${code}: leeg`);
       if (s.empty && !admin) b.disabled = true;
       else b.onclick = () => onClick(s, b);

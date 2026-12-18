@@ -7,6 +7,8 @@
 #   sudo ./install.sh --show-cursor   # keep the mouse pointer on the kiosk screen
 #                                     # (hidden by default: touchscreen)
 #   sudo ./install.sh --update        # used by update.sh: refresh code, keep everything else
+#   sudo ./install.sh --revbank-key=/path/to/id_ed25519
+#                                     # ssh key for RevBank (default: looks for an id_ed25519)
 #
 # Re-running is safe. Products, pictures and the admin login live in
 # /var/lib/snoep and are never touched. Settings: /etc/default/snoep.
@@ -19,10 +21,11 @@ APP_USER=snoep
 CONFIG=/etc/default/snoep
 UNIT=/etc/systemd/system/snoep.service
 PW_TOOL=/usr/local/bin/snoep-set-password
-PACKAGES=(python3 python3-aiohttp python3-serial python3-pil python3-paho-mqtt curl)
+PACKAGES=(python3 python3-aiohttp python3-serial python3-pil python3-paho-mqtt python3-pyzbar openssh-client curl)
 KIOSK=1
 HIDE_CURSOR=1
 UPDATE=0
+REVBANK_KEY_SRC=""
 
 for arg in "$@"; do
   case "$arg" in
@@ -30,7 +33,8 @@ for arg in "$@"; do
     --hide-cursor) HIDE_CURSOR=1 ;;   # default, kept for old commands
     --show-cursor) HIDE_CURSOR=0 ;;
     --update)      UPDATE=1 ;;
-    -h|--help)     sed -n '2,12p' "$0"; exit 0 ;;
+    --revbank-key=*) REVBANK_KEY_SRC="${arg#*=}" ;;
+    -h|--help)     sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -99,6 +103,15 @@ SNOEP_ADMIN_HOST=0.0.0.0
 SNOEP_ADMIN_PORT=80
 EOF
 grep -q '^SNOEP_MQTT=' "$CONFIG" || printf '\n# MQTT broker for the space state (blue DJO / orange Bitlair theme). Empty = off.\nSNOEP_MQTT=mqtt.bitlair.nl\n' >> "$CONFIG"
+grep -q '^SNOEP_REVBANK=' "$CONFIG" || cat >> "$CONFIG" <<EOF
+
+# RevBank over ssh: prices come from RevBank and the kiosk only sells through it
+# (customers pay with their RevBank name). Products need a barcode to be for sale.
+# Empty SNOEP_REVBANK = off (manual prices, no payment).
+SNOEP_REVBANK=bank@bank.bitlair.nl
+SNOEP_REVBANK_PORT=22
+SNOEP_REVBANK_KEY=$DATA_DIR/.ssh/id_ed25519
+EOF
 grep -q '^SNOEP_DATA=' "$CONFIG" || printf '\n# Products, pictures and admin login.\nSNOEP_DATA=%s\n' "$DATA_DIR" >> "$CONFIG"
 # shellcheck disable=SC1090
 source "$CONFIG"
@@ -145,6 +158,40 @@ set -e
 exec runuser -u $APP_USER -- env SNOEP_DATA="\${SNOEP_DATA:-$DATA_DIR}" /usr/bin/python3 $APP_DIR/app.py set-password "\$@"
 EOF
 chmod 755 "$PW_TOOL"
+
+# ---------------------------------------------------------------- RevBank ssh key
+if [[ -n "${SNOEP_REVBANK:-}" ]]; then
+  step "RevBank ($SNOEP_REVBANK)"
+  KEY="${SNOEP_REVBANK_KEY:-$DATA_DIR/.ssh/id_ed25519}"
+  if [[ -n "$REVBANK_KEY_SRC" || ! -f "$KEY" ]]; then
+    # The service runs as $APP_USER and can't read other users' ~/.ssh, so it gets its own copy.
+    src="$REVBANK_KEY_SRC"
+    if [[ -z "$src" ]]; then
+      for candidate in "${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)/.ssh/id_ed25519}" /root/.ssh/id_ed25519; do
+        [[ -n "$candidate" && -f "$candidate" ]] && { src="$candidate"; break; }
+      done
+    fi
+    if [[ -n "$src" && -f "$src" ]]; then
+      install -d -o "$APP_USER" -g "$APP_USER" -m 700 "$(dirname "$KEY")"
+      install -o "$APP_USER" -g "$APP_USER" -m 600 "$src" "$KEY"
+      [[ -f "$src.pub" ]] && install -o "$APP_USER" -g "$APP_USER" -m 644 "$src.pub" "$KEY.pub"
+      echo "Copied the RevBank ssh key from $src to $KEY"
+    else
+      echo "No ssh key for RevBank found. Run again with --revbank-key=/path/to/id_ed25519"
+    fi
+  fi
+  if [[ -f "$KEY" ]]; then
+    # One harmless command ('abort') checks the key and records the host key.
+    if runuser -u "$APP_USER" -- ssh -i "$KEY" -p "${SNOEP_REVBANK_PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10 \
+         -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="${SNOEP_DATA:-$DATA_DIR}/revbank_known_hosts" \
+         -o LogLevel=ERROR "$SNOEP_REVBANK" -- abort >/dev/null 2>&1; then
+      echo "RevBank reachable."
+    else
+      echo "RevBank NOT reachable with $KEY. Products stay 'niet beschikbaar' until it is."
+      echo "Check: sudo -u $APP_USER ssh -i $KEY $SNOEP_REVBANK -- abort"
+    fi
+  fi
+fi
 
 systemctl daemon-reload
 systemctl enable snoep

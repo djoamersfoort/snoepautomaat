@@ -1,0 +1,7 @@
+# Test products for the snoepautomaat. Format: id[,alias...]  price  "description"
+3124480200488            1.65   "Product"
+8710615077206            0.50   "Daelmans Stroopwafel"
+8716100202337            0.70   "Katja Apekoppen"
+5000112545326            0.90   "Coca-Cola, can 33 cl"
+4029764001807            1.40   "Club-Mate, bottle 50 cl"
+40084077                 0.40   "Kinder Maxi"

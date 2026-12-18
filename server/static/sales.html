@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verkopen · Snoepautomaat</title>
+<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  main { flex: 1; overflow-y: auto; }
+  .wrap { max-width: 1240px; padding: 0 var(--s5) var(--s7); }
+  table { width: 100%; border-collapse: collapse; font-size: var(--text-body); }
+  thead th { position: sticky; top: 0; background: var(--bg); text-align: left; font-size: var(--text-sm);
+    font-weight: 500; color: var(--muted); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line-strong); }
+  td { padding: 0 var(--s3); height: 52px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th.num, td.num { text-align: right; }
+  td.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  td.muted { color: var(--muted); }
+  tr.undone td:not(.status):not(.act) { color: var(--muted); }
+  tr.undone td.money { text-decoration: line-through; }
+  .status span { display: inline-flex; align-items: center; gap: var(--s2); white-space: nowrap; }
+  .dot.ok { background: var(--ok); } .dot.muted { background: var(--line-strong); } .dot.warn { background: var(--warn); }
+  td.act { text-align: right; width: 1%; white-space: nowrap; }
+  .empty { padding: var(--s7) 0; color: var(--muted); max-width: 60ch; }
+  .empty b { color: var(--ink); font-weight: 500; }
+  @media (max-width: 760px) {
+    .wrap { padding: 0 var(--s4) var(--s6); }
+    thead { display: none; }
+    table, tbody, tr, td { display: block; }
+    tr { display: grid; grid-template-columns: 1fr auto; gap: var(--s1) var(--s3); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+    td { height: auto; padding: 0; border: 0; }
+    td.when { grid-column: 1; color: var(--muted); font-size: var(--text-sm); }
+    td.tid { grid-column: 2; text-align: right; font-size: var(--text-sm); color: var(--muted); }
+    td.vak { display: none; }
+    td.what { grid-column: 1; }
+    td.money { grid-column: 2; }
+    td.who { grid-column: 1; color: var(--muted); }
+    td.status { grid-column: 1; }
+    td.act { grid-column: 2; grid-row: span 2; align-self: end; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/"><img class="logo" alt=""><span>Snoepautomaat</span></a>
+  <nav aria-label="Beheer">
+    <a href="/" data-icon="package"><span>Producten</span></a>
+    <a href="/sales" data-icon="receipt" aria-current="page"><span>Verkopen</span></a>
+    <a href="/keypad" data-icon="keyboard"><span>Toetsenbord</span></a>
+    <a href="/screen" data-icon="sliders-horizontal"><span>Instellingen</span></a>
+  </nav>
+  <div class="end">
+    <span class="status"><span class="dot" id="dot"></span><span id="statustext">Verbinden</span></span>
+    <button type="button" class="btn powerstate" id="powerstate" hidden></button>
+    <a class="btn text" href="/logout" data-icon="log-out">Uitloggen</a>
+  </div>
+</header>
+<div class="banner" id="offline" role="alert" hidden data-icon="unplug">Geen verbinding met de server. Opnieuw verbinden…</div>
+
+<main>
+  <div class="pagehead">
+    <h1>Verkopen</h1>
+    <span class="meta">De laatste 25 betalingen via de automaat. Terugdraaien boekt het bedrag terug in RevBank.</span>
+  </div>
+  <div class="wrap" id="list" aria-busy="true"></div>
+</main>
+
+<div id="toast"></div>
+
+<script src="/static/icons.js"></script>
+<script src="/static/slots.js"></script>
+<script src="/static/theme.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const STATUS = {
+  done: ["Uitgegeven", "ok"],
+  paid: ["Betaald, uitgifte bezig", "warn"],
+  refunded: ["Teruggeboekt: automaat reageerde niet", "muted"],
+  undone: ["Teruggedraaid", "muted"],
+  refund_failed: ["Terugboeken mislukt", ""],
+};
+const time = (t) => new Date(t * 1000).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+async function load() {
+  const list = $("list");
+  try {
+    const res = await fetch("/api/sales", { cache: "no-store" });
+    if (res.status === 401) { location.href = "/login"; return; }
+    const data = await res.json();
+    render(data);
+  } catch (e) {
+    list.innerHTML = `<p class="empty field-error">${icon("triangle-alert")}<span></span></p>`;
+    list.querySelector("span").textContent = `Verkopen laden lukte niet: ${e.message}. Probeer het opnieuw.`;
+  } finally {
+    list.removeAttribute("aria-busy");
+  }
+}
+
+function render(data) {
+  const list = $("list");
+  list.textContent = "";
+  if (!data.enabled) {
+    list.innerHTML = `<p class="empty"><b>RevBank staat uit.</b> Zet <span class="mono">SNOEP_REVBANK</span> in
+      <span class="mono">/etc/default/snoep</span> om via RevBank te verkopen.</p>`;
+    return;
+  }
+  if (!data.sales.length) {
+    list.innerHTML = `<p class="empty"><b>Nog geen verkopen via de automaat.</b> Elke betaling op het scherm verschijnt hier.</p>`;
+    return;
+  }
+  const table = el("table");
+  table.innerHTML = `<thead><tr><th>Tijd</th><th>Vak</th><th>Product</th><th>Gebruiker</th>
+    <th class="num">Bedrag</th><th class="num">Transactie</th><th>Status</th><th><span class="visually-hidden">Actie</span></th></tr></thead>`;
+  const body = el("tbody");
+  for (const s of data.sales) {
+    const tr = el("tr", s.undoable ? "" : "undone");
+    const [label, tone] = STATUS[s.status] || [s.status, "muted"];
+    const cells = [
+      ["when mono muted", time(s.t)], ["vak mono", s.slot || ""], ["what", s.name || s.slot || ""],
+      ["who", s.user || ""], ["money num mono", formatPrice(s.price)], ["tid num mono muted", s.transaction_id],
+    ];
+    for (const [cls, text] of cells) tr.append(el("td", cls, text));
+    const st = el("td", "status");
+    st.innerHTML = `<span><span class="dot ${tone}"></span></span>`;
+    st.firstChild.append(label + (s.undo_transaction_id ? ` (undo ${s.undo_transaction_id})` : ""));
+    tr.append(st);
+    const act = el("td", "act");
+    if (s.undoable) {
+      const b = el("button", "btn");
+      b.type = "button";
+      b.innerHTML = icon("undo-2") + "<span>Terugdraaien</span>";
+      b.setAttribute("aria-label", `Transactie ${s.transaction_id} van ${s.user} terugdraaien`);
+      b.onclick = () => undo(s, b);
+      act.append(b);
+    }
+    tr.append(act);
+    body.append(tr);
+  }
+  table.append(body);
+  list.append(table);
+}
+
+async function undo(s, btn) {
+  const ok = await confirmDialog({
+    title: `Transactie ${s.transaction_id} terugdraaien?`,
+    body: `${formatPrice(s.price)} gaat terug naar ${s.user} in RevBank (undo ${s.transaction_id}). `
+      + `Het product wordt niet teruggenomen.`,
+    confirmLabel: "Terugdraaien",
+  });
+  if (!ok) return;
+  setBusy(btn, true, "Terugdraaien…");
+  try {
+    const res = await fetch("/api/sales/undo", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transaction_id: s.transaction_id }),
+    });
+    if (res.status === 401) { location.href = "/login"; return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    toast(`Transactie ${s.transaction_id} teruggedraaid (undo ${data.undo_transaction_id})`, "good", "undo-2");
+    load();
+  } catch (e) {
+    setBusy(btn, false);
+    toast(`Terugdraaien lukte niet: ${e.message}`, "error");
+  }
+}
+
+setupPowerButton();
+load();
+connectLive({
+  display: applyDisplay,
+  state: showState,
+  sales: load,
+  ibutton: ibuttonToast,
+  notice: (ev) => toast(ev.text, ev.level === "error" ? "error" : "info"),
+  close: () => { $("statustext").textContent = "Geen verbinding"; $("dot").className = "dot"; },
+});
+</script>
+</body>
+</html>

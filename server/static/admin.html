@@ -29,6 +29,12 @@
   details summary { min-height: var(--control); font-size: var(--text-sm); font-weight: 500; }
   details .field { margin-top: var(--s2); }
   .keys-row { display: flex; gap: var(--s2); }
+  .pagehead .grow { flex: 1; }
+  .rb-info { display: flex; align-items: center; gap: var(--s2); }
+  .rb-info.ok .icon { color: var(--ok); }
+  .rb-info.warn { color: var(--warn); }
+  .rb-info b { color: var(--ink); font-weight: 500; }
+  .input[readonly] { background: var(--surface); color: var(--muted); border-style: dashed; }
   .form-error { margin-top: var(--s4); }
   @media (max-width: 600px) {
     .editor { padding: var(--s4); }
@@ -44,6 +50,7 @@
   <a class="brand" href="/"><img class="logo" alt=""><span>Snoepautomaat</span></a>
   <nav aria-label="Beheer">
     <a href="/" data-icon="package" aria-current="page"><span>Producten</span></a>
+    <a href="/sales" data-icon="receipt"><span>Verkopen</span></a>
     <a href="/keypad" data-icon="keyboard"><span>Toetsenbord</span></a>
     <a href="/screen" data-icon="sliders-horizontal"><span>Instellingen</span></a>
   </nav>
@@ -58,6 +65,8 @@
 <div class="pagehead">
   <h1>Producten</h1>
   <span class="meta" id="summary"></span>
+  <span class="grow"></span>
+  <button type="button" class="btn" id="refresh" data-icon="refresh-cw" hidden>Prijzen vernieuwen</button>
 </div>
 <main class="machine" id="machine" aria-label="Vakken. Klik op een vak om het te bewerken."></main>
 
@@ -70,8 +79,18 @@
       <input class="input" type="text" id="name" maxlength="60" placeholder="Mars">
     </div>
 
+    <div class="field" id="barcode-field" hidden>
+      <label for="barcode">Barcode</label>
+      <div class="keys-row">
+        <input class="input mono" type="text" id="barcode" autocomplete="off" spellcheck="false" aria-describedby="barcode-info">
+        <button type="button" class="btn" id="scan" data-icon="scan-barcode">Scan</button>
+        <input type="file" id="scanfile" accept="image/*" capture="environment" hidden aria-label="Foto van de barcode">
+      </div>
+      <p class="help rb-info" id="barcode-info" role="status"></p>
+    </div>
+
     <div class="field">
-      <label for="price">Prijs</label>
+      <label for="price" id="price-label">Prijs</label>
       <div class="prefix"><span aria-hidden="true">€</span>
         <input class="input mono" type="text" id="price" inputmode="decimal" placeholder="1,50" aria-describedby="price-err"></div>
       <p class="field-error" id="price-err"></p>
@@ -149,6 +168,7 @@ function parsePrice(text) {
 }
 
 function checkPrice() {
+  if (revbank) return true;   // read-only, comes from RevBank
   try { parsePrice($("price").value); setFieldError("price", ""); return true; }
   catch (e) { setFieldError("price", e.message); return false; }
 }
@@ -182,7 +202,92 @@ function openEditor(s) {
   $("err").textContent = "";
   setFieldError("price", "");
   setPreview(s.image);
+  $("barcode").value = s.barcode || "";
+  showRevbank(s.barcode ? (s.unavailable && s.unavailable !== "Geen barcode"
+    ? { error: s.unavailable } : s.price != null ? { price: s.price, name: s.revbank_name } : null) : null);
   editor.open($("name"));
+}
+
+// ---- barcode: phone photo -> code -> price from RevBank ----
+let revbank = false;
+let lookupSeq = 0;
+
+function showRevbank(info, busyText) {
+  const p = $("barcode-info");
+  p.className = "help rb-info";
+  if (busyText) {
+    p.innerHTML = icon("loader-circle", "spin");
+    p.append(busyText);
+  } else if (!info) {
+    p.textContent = $("barcode").value ? "" : "Maak een foto van de barcode of QR-code. Zonder barcode is dit product niet te koop.";
+  } else if (info.error) {
+    p.classList.add("warn");
+    p.innerHTML = icon("triangle-alert");
+    p.append(info.error);
+  } else {
+    p.classList.add("ok");
+    p.innerHTML = icon("check") + "<span>RevBank: <b></b></span>";
+    p.querySelector("b").textContent = `${info.name || "product"} · ${formatPrice(info.price)}`;
+  }
+  if (revbank) $("price").value = info && info.price != null ? (info.price / 100).toFixed(2).replace(".", ",") : "";
+}
+
+async function lookup() {
+  const code = $("barcode").value.trim();
+  const seq = ++lookupSeq;
+  if (!code) return showRevbank(null);
+  showRevbank(null, "Prijs opzoeken in RevBank…");
+  try {
+    const data = await api("GET", `/api/revbank/lookup?barcode=${encodeURIComponent(code)}`);
+    if (seq !== lookupSeq) return;
+    showRevbank(data);
+    if (!$("name").value.trim() && data.name) $("name").value = data.name;
+  } catch (e) {
+    if (seq === lookupSeq) showRevbank({ error: e.message });
+  }
+}
+
+$("barcode").addEventListener("change", lookup);
+$("scan").onclick = () => $("scanfile").click();
+$("scanfile").onchange = async () => {
+  const f = $("scanfile").files[0];
+  $("scanfile").value = "";
+  if (!f) return;
+  setBusy($("scan"), true, "Lezen…");
+  showRevbank(null, "Barcode lezen…");
+  try {
+    const fd = new FormData();
+    fd.append("image", f);
+    const data = await api("POST", "/api/barcode/decode", fd);
+    if (!data.codes.length) {
+      showRevbank({ error: "Geen barcode gevonden. Maak de foto van dichterbij, recht van voren en scherp." });
+      return;
+    }
+    $("barcode").value = data.codes[0];
+    await lookup();
+  } catch (e) {
+    showRevbank({ error: `Foto lezen lukte niet: ${e.message}` });
+  } finally {
+    setBusy($("scan"), false);
+  }
+};
+
+$("refresh").onclick = async () => {
+  setBusy($("refresh"), true, "Vernieuwen…");
+  try {
+    const r = await api("POST", "/api/revbank/refresh");
+    toast(`Prijzen vernieuwd · ${r.users} namen in RevBank`, "good", "refresh-cw");
+  } catch (e) { toast(`Vernieuwen lukte niet: ${e.message}`, "error"); }
+  finally { setBusy($("refresh"), false); }
+};
+
+function setRevbankMode(on) {
+  revbank = on;
+  $("barcode-field").hidden = !on;
+  $("refresh").hidden = !on;
+  $("price").readOnly = on;
+  $("price-label").textContent = on ? "Prijs (uit RevBank)" : "Prijs";
+  $("price").placeholder = on ? "" : "1,50";
 }
 
 $("pickimg").onclick = () => $("file").click();
@@ -207,7 +312,7 @@ $("form").onsubmit = async (e) => {
   try {
     await api("PUT", `/api/slots/${code}`, {
       name: $("name").value,
-      price: parsePrice($("price").value),
+      ...(revbank ? { barcode: $("barcode").value.trim() } : { price: parsePrice($("price").value) }),
       soldout: $("soldout").checked,
       keys: $("keys").value,
     });
@@ -257,7 +362,9 @@ function showSummary(data) {
   const all = Object.values(data.slots);
   const filled = all.filter((s) => s.name).length;
   const sold = all.filter((s) => s.soldout).length;
-  $("summary").innerHTML = `<b>${filled}</b> van ${all.length} vakken gevuld · <b>${sold}</b> uitverkocht`;
+  const unavailable = all.filter((s) => s.unavailable).length;
+  $("summary").innerHTML = `<b>${filled}</b> van ${all.length} vakken gevuld · <b>${sold}</b> uitverkocht`
+    + (data.revbank ? ` · <b>${unavailable}</b> niet beschikbaar` : "");
 }
 
 setupPowerButton();
@@ -265,7 +372,12 @@ connectLive({
   display: applyDisplay,
   ibutton: ibuttonToast,
   state: showState,
-  products: (data) => { renderMachine($("machine"), data, openEditor, true); showSummary(data); },
+  products: (data) => {
+    setRevbankMode(!!data.revbank);
+    renderMachine($("machine"), data, openEditor, true);
+    showSummary(data);
+  },
+  notice: (ev) => toast(ev.text, ev.level === "error" ? "error" : "info"),
   close: () => { $("statustext").textContent = "Geen verbinding"; $("dot").className = "dot"; },
 });
 </script>

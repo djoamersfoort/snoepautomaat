@@ -190,6 +190,57 @@ What you see:
 > pin (8 is already used; 9–12 are free) and change `POWER_PIN`, or disable auto-reset
 > (10 µF capacitor between RESET and GND; remove it again to upload a new sketch).
 
+## Payment with RevBank
+
+Prices come from RevBank and customers pay with their RevBank account, over ssh to
+`bank@bank.bitlair.nl` (its login shell is RevBank itself).
+
+**Setup.** `install.sh` adds to `/etc/default/snoep`:
+
+```
+SNOEP_REVBANK=bank@bank.bitlair.nl      # empty = off: manual prices, no payment
+SNOEP_REVBANK_PORT=22
+SNOEP_REVBANK_KEY=/var/lib/snoep/.ssh/id_ed25519
+```
+
+The service runs as `snoep` and can't read other users' `~/.ssh`, so `install.sh` copies the
+`id_ed25519` it finds (your own, via sudo, or root's) to `/var/lib/snoep/.ssh/`. Point it at
+another one with `--revbank-key=/path/to/id_ed25519`. It then checks the connection once
+and stores RevBank's host key in `/var/lib/snoep/revbank_known_hosts`.
+
+**Products.** Each product needs a barcode (or QR code). In the slot editor, **Scan** opens
+the phone camera; the server reads the code from the photo and RevBank fills in the price
+(and the name, for a new product). The price can't be edited while RevBank is on.
+Live camera scanning would need HTTPS; a photo works over plain HTTP. Typing the code
+also works.
+Products without a barcode, or with one RevBank doesn't know, are "niet beschikbaar" on
+the kiosk until that is fixed; the admin grid says why. Prices refresh every 15 minutes, on
+every save, and with **Prijzen vernieuwen**.
+
+**Buying.** Tap a product, **Betalen**, type your RevBank name on the on-screen keyboard
+(matching names appear as you type) and **Betaal**. The server:
+
+1. checks the machine is connected; if not, nothing is charged
+2. charges in RevBank: `ssh … -- '<barcode>; <name>'`
+3. presses the slot's keys on the machine
+4. if that fails, refunds with `undo <transaction ID>` and tells the customer. When the
+   Arduino timed out, the server first reopens the serial port, which restarts the Arduino
+   (Uno, Nano), so a refunded sale can't still be dispensed late.
+
+Every step is logged in `/var/lib/snoep/sales.jsonl` and in the Toetsenbord log. If a refund
+itself fails, admin pages show a red notice with the transaction ID to undo by hand.
+The kiosk can no longer dispense without paying; the admin **Test** button still can.
+
+**Verkopen** (admin tab) lists the latest 25 kiosk sales with their status. **Terugdraaien**
+undoes one in RevBank (`undo <transaction ID>`) after a confirmation; handy for test
+purchases and mistakes. It only accepts transactions the kiosk made itself, never other
+RevBank transactions, and each only once. The product is not taken back.
+
+**User names.** RevBank has no plain list of accounts. The server opens an interactive
+session, types `give`, and at the "Beneficiary" prompt (which only completes user names)
+asks readline for the completions of each starting character, then aborts. Nothing is booked.
+The list is refreshed every 10 minutes.
+
 ## Security notes
 
 - The admin portal uses plain HTTP. Use it on a trusted network only.
@@ -201,7 +252,8 @@ What you see:
 ## API
 
 Kiosk (8080): `GET /api/products`, `GET /api/status` (includes `power`: true, false or null if unknown), `GET /api/display`,
-`POST /api/select {"slot":"A1"}`, `POST /api/wake` (switch on early, returns at once), `GET /ws`.
+`POST /api/select {"slot":"A1"}` (not with RevBank), `POST /api/wake` (switch on early, returns at once),
+`GET /api/users` (RevBank names), `POST /api/buy {"slot":"A1","user":"alice"}` (pay, then dispense), `GET /ws`.
 
 Admin (80, needs the session cookie from `/login`):
 
@@ -213,6 +265,12 @@ Admin (80, needs the session cookie from `/login`):
 | `PUT /api/settings` `{"theme": "auto"\|"djo"\|"bitlair", "padding_left", "slot_min_width", "power_boot_ms"}` | Settings |
 | `POST /api/send` `{"keys":"2ND 11C"}` | Press any keys (also `POWER` / `POWER ON` / `POWER OFF`) |
 | `POST /api/power` `{"on": true}` | Force the machine on (then off after 2 minutes) or off now |
+| `POST /api/barcode/decode` (multipart field `image`) | Barcodes / QR codes found in a photo |
+| `GET /api/revbank/lookup?barcode=…` | RevBank's price and name for a barcode |
+| `POST /api/revbank/refresh` | Refresh all prices and the user list |
+| `PUT /api/slots/A1` `{"barcode": "…"}` | Set a product's barcode (looks up the price) |
+| `GET /api/sales` | The latest 25 kiosk sales with status |
+| `POST /api/sales/undo` `{"transaction_id": "23"}` | Undo a kiosk sale in RevBank |
 | `POST /api/select`, `GET /api/products`, `GET /api/status`, `GET /ws` | As on the kiosk, plus the serial log |
 
 Both WebSockets send `{"type": "ibutton", "ok": true, "number": 3, "new": false, "scans": 7}`
@@ -233,3 +291,17 @@ kill -USR2 1234    # pretend a bad iButton read
 python3 tools/fake_arduino.py --no-power           # behave like firmware without the power relay
 FAKE_BOOT_S=1 FAKE_COOLDOWN_S=10 python3 tools/fake_arduino.py   # shorter power timings for testing
 ```
+
+A local RevBank in Docker (never test against the real bank: paying books real money):
+
+```bash
+./dev/revbank/up.sh            # RevBank on 127.0.0.1:2222 with test users and products
+./dev/revbank/up.sh --reset    # start again from the seed data
+SNOEP_REVBANK=bank@127.0.0.1 SNOEP_REVBANK_PORT=2222 SNOEP_REVBANK_KEY=dev/revbank/keys/id_ed25519 \
+  SNOEP_SERIAL=/dev/ttys012 SNOEP_ADMIN_PORT=8081 python3 server/app.py
+ssh -i dev/revbank/keys/id_ed25519 -p 2222 bank@127.0.0.1 -- 3124480200488   # look up by hand
+```
+
+Test users: `alice`, `bob`, `Charlie` (negative balance), `dave`, `eve`, `lid001`…`lid150`.
+Test barcodes are in `dev/revbank/data/products`. Reading photos needs `pip install pyzbar`
+(plus libzbar) or `pip install zxing-cpp`.

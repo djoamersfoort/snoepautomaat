@@ -48,6 +48,7 @@
   <a class="brand" href="/"><img class="logo" alt=""><span>Snoepautomaat</span></a>
   <nav aria-label="Beheer">
     <a href="/" data-icon="package"><span>Producten</span></a>
+    <a href="/sales" data-icon="receipt"><span>Verkopen</span></a>
     <a href="/keypad" data-icon="keyboard"><span>Toetsenbord</span></a>
     <a href="/screen" data-icon="sliders-horizontal" aria-current="page"><span>Instellingen</span></a>
   </nav>
@@ -223,6 +224,7 @@ setupPowerButton();
 connectLive({
   display: (d) => { wantedBoot = d.power_boot_ms; showDisplay(d); showArduinoBoot(lastState); },
   ibutton: ibuttonToast,
+  notice: (ev) => toast(ev.text, ev.level === "error" ? "error" : "info"),
   state: (s) => { lastState = s; showState(s); showArduinoBoot(s); },
   close: () => { $("statustext").textContent = "Geen verbinding"; $("dot").className = "dot"; },
 });

@@ -27,6 +27,7 @@
   .slot { padding: var(--s3); gap: var(--s2); }
   .slot .name { font-size: var(--text-sm); }
   .slot .price { font-size: var(--text-body); }
+  .slot.unavailable .price { color: var(--muted); }
   .banner { font-size: var(--text-sm); }
   #toast { left: calc(50% + var(--pad-left) / 2); font-size: var(--text-sm); bottom: var(--s6); }
 
@@ -45,7 +46,42 @@
   #pick .actions .btn { font-size: var(--text-body); }
   #pick .actions .icon { width: 24px; height: 24px; }
   .pick-note { display: flex; align-items: center; gap: var(--s2); min-height: 24px; color: var(--muted); font-size: var(--text-sm); }
+  .pick-note.err { color: var(--danger); font-size: var(--text-body); }
+  .pick-note.err .icon { width: 24px; height: 24px; }
   .pick-note .icon { width: 20px; height: 20px; }
+
+  /* paying: who pays (RevBank user name) */
+  #pick.paying .bigpic, #pick.paying .pick-info { display: none; }
+  .pay[hidden] { display: none; }
+  .pay { display: flex; flex-direction: column; gap: var(--s4); }
+  .pay-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4);
+    padding-bottom: var(--s4); border-bottom: 1px solid var(--line); }
+  .pay-head b { font-size: var(--text-body); font-weight: 600; overflow-wrap: anywhere; }
+  .pay-head .price { font: 600 var(--text-body)/1 var(--mono); white-space: nowrap; }
+  .pay h2 { font-size: var(--text-lead); letter-spacing: -0.03em; }
+  .who { display: flex; align-items: center; min-height: 80px; padding: 0 var(--s4); border: 1px solid var(--line-strong);
+    border-radius: var(--radius); font: 500 var(--text-lead)/1 var(--mono); overflow: hidden; white-space: nowrap; }
+  .who.match { border-color: var(--dominant); }
+  .who .placeholder { color: var(--muted); font: 400 var(--text-body) var(--font); }
+  .who .caret { width: 3px; height: 40px; margin-left: 2px; background: var(--dominant); flex: none; }
+  .suggest { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); min-height: var(--control); }
+  .suggest .btn { font-size: var(--text-body); justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
+  .suggest .btn.exact { border-color: var(--dominant); color: var(--dominant); }
+  .suggest .hint { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: var(--text-sm); }
+  /* Keyboard: full width, docked at the bottom while paying. A 24-column grid where a
+     key is 2 columns, so each row can start half a key further right, like a real keyboard. */
+  :root { --kb-key: 104px; --kb-h: calc(4 * var(--kb-key) + 3 * var(--s2) + var(--s4) + var(--s5) + 2px); }
+  .osk { position: fixed; left: var(--pad-left); right: 0; bottom: 0; z-index: 25; display: none;
+    grid-template-columns: repeat(24, minmax(0, 1fr)); grid-auto-rows: var(--kb-key); gap: var(--s2);
+    padding: var(--s4) var(--s4) var(--s5); background: var(--bg); border-top: 2px solid var(--line-strong); }
+  #pick.paying .osk { display: grid; }
+  #pick.paying { align-items: flex-end; padding-bottom: calc(var(--kb-h) + var(--s5)); }   /* right above the keyboard */
+  .osk button { appearance: none; min-width: 0; display: flex; align-items: center; justify-content: center;
+    gap: var(--s2); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface);
+    color: var(--ink); font: 500 var(--text-lead)/1 var(--font); transition: background var(--t), border-color var(--t); }
+  .osk button:active { background: var(--surface-2); border-color: var(--dominant); }
+  .osk button.fn { font-size: var(--text-body); color: var(--muted); }
+  .osk button.fn .icon { width: 28px; height: 28px; }
 </style>
 </head>
 <body>
@@ -66,12 +102,21 @@
       <span class="price" id="pickprice"></span>
       <span class="code" id="pickcode"></span>
     </div>
+
+    <div class="pay" id="payview" hidden>
+      <div class="pay-head"><b id="payname"></b><span class="price" id="payprice"></span></div>
+      <h2 id="wholabel">Wie betaalt?</h2>
+      <div class="who" id="who" role="textbox" aria-labelledby="wholabel" aria-live="polite"></div>
+      <div class="suggest" id="suggest" aria-label="Namen in RevBank"></div>
+    </div>
+
     <div class="actions">
       <button class="btn" id="cancel" data-icon="arrow-left">Terug</button>
       <button class="btn primary" id="choose">Kies</button>
     </div>
     <div class="pick-note" id="picknote" role="status"></div>
   </div>
+  <div class="osk" id="osk" role="group" aria-label="Toetsenbord"></div>
 </div>
 
 <div id="toast"></div>
@@ -80,37 +125,45 @@
 <script src="/static/slots.js"></script>
 <script src="/static/theme.js"></script>
 <script>
-const machineEl = document.getElementById("machine");
-const pick = document.getElementById("pick");
-const pickNote = document.getElementById("picknote");
-const chooseBtn = document.getElementById("choose");
+const $ = (id) => document.getElementById(id);
+const machineEl = $("machine"), pick = $("pick"), pickNote = $("picknote"), chooseBtn = $("choose");
 let state = { connected: false, ready: false, busy: false };
+let revbank = false;     // sell through RevBank (prices from RevBank, pay with a user name)
 let current = null;      // slot shown in the dialog
+let step = "product";    // product | pay
+let who = "";            // typed RevBank name
+let users = null;        // RevBank names (fetched when someone pays)
+let usersAt = 0;
 let closeTimer;
 
 // Tapping a product already switches the machine on (and restarts its 2-minute
-// cooldown), so it has started up by the time the customer presses "Kies".
+// cooldown), so it has started up by the time the customer has paid.
 let lastWake = 0;
 function wakeMachine() {
-  if (Date.now() - lastWake < 20000) return;   // the cooldown is 2 minutes; no need to spam
+  if (Date.now() - lastWake < 20000) return;
   lastWake = Date.now();
   fetch("/api/wake", { method: "POST" }).catch(() => {});
 }
 
 const pickModal = makeModal(pick, () => { current = null; clearTimeout(closeTimer); });
 
+function note(text, kind) {
+  pickNote.className = "pick-note" + (kind === "err" ? " err" : "");
+  pickNote.innerHTML = kind === "err" ? icon("triangle-alert") : kind === "ok" ? icon("check") : "";
+  pickNote.append(text || "");
+}
+
 function openPick(s) {
   wakeMachine();
   current = s;
-  const pic = document.getElementById("pickpic");
+  const pic = $("pickpic");
   pic.textContent = "";
   if (s.image) { const img = el("img"); img.src = s.image; img.alt = s.name; pic.append(img); }
   else pic.append(el("span", "placeholder", s.name.slice(0, 1).toUpperCase()));
-  document.getElementById("pickname").textContent = s.name;
-  document.getElementById("pickprice").textContent = formatPrice(s.price);
-  document.getElementById("pickcode").textContent = `Vak ${s.code}`;
-  pickNote.textContent = "";
-  updateChoose();
+  $("pickname").textContent = s.name;
+  $("pickprice").textContent = formatPrice(s.price);
+  $("pickcode").textContent = `Vak ${s.code}`;
+  showStep("product");
   pickModal.open(chooseBtn);
   armClose(20000);
 }
@@ -122,44 +175,180 @@ function armClose(ms) {
   closeTimer = setTimeout(closePick, ms);
 }
 
-// Primary button: "Kies A1", or why it can't be used. iconName shows progress/result.
-function updateChoose(text, iconName) {
-  const ok = state.connected && state.ready;
-  chooseBtn.disabled = !ok || chooseBtn.dataset.sending === "1" || iconName === "check";
-  chooseBtn.classList.toggle("busy", iconName === "loader-circle");
-  chooseBtn.classList.toggle("done", iconName === "check");
-  if (!iconName) pickNote.textContent = ok ? "" : "De automaat reageert nu niet. Probeer het over een minuut opnieuw.";
-  chooseBtn.innerHTML = iconName ? icon(iconName) : "";
-  chooseBtn.append(el("span", "", text || (ok ? `Kies ${current ? current.code : ""}` : "Automaat niet verbonden")));
+function showStep(name) {
+  step = name;
+  pick.classList.toggle("paying", name === "pay");
+  $("payview").hidden = name !== "pay";
+  chooseBtn.classList.remove("done", "busy");
+  note("");
+  if (name === "pay") {
+    who = "";
+    $("payname").textContent = current.name;
+    $("payprice").textContent = formatPrice(current.price);
+    loadUsers();
+    renderWho();
+    armClose(60000);
+  }
+  updateChoose();
 }
 
+// Primary button: what happens next, or why it can't. iconName shows progress/result.
+function updateChoose(text, iconName) {
+  const ok = state.connected && state.ready;
+  let label = text, enabled = ok;
+  if (!label) {
+    if (!ok) label = "Automaat niet verbonden";
+    else if (!revbank) label = `Kies ${current ? current.code : ""}`;
+    else if (step === "product") label = "Betalen";
+    else { label = `Betaal ${current ? formatPrice(current.price) : ""}`; enabled = !!matchedUser(); }
+  }
+  chooseBtn.disabled = !enabled || chooseBtn.dataset.sending === "1" || iconName === "check";
+  chooseBtn.classList.toggle("busy", iconName === "loader-circle");
+  chooseBtn.classList.toggle("done", iconName === "check");
+  chooseBtn.innerHTML = iconName ? icon(iconName) : "";
+  chooseBtn.append(el("span", "", label));
+  if (!iconName && !ok) note("De automaat reageert nu niet. Probeer het over een minuut opnieuw.");
+}
+
+// ---- who pays: RevBank names, filtered as you type ----
+async function loadUsers() {
+  if (users && Date.now() - usersAt < 5 * 60000) return;
+  if (!users) renderSuggest();
+  try {
+    const res = await fetch("/api/users");
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error);
+    users = data.users;
+    usersAt = Date.now();
+  } catch (e) {
+    if (!users) { users = []; note("RevBank is nu niet bereikbaar. Probeer het zo opnieuw.", "err"); }
+  }
+  renderWho();
+}
+
+function matchedUser() {
+  if (!users || !who) return null;
+  return users.find((u) => u.toLowerCase() === who.toLowerCase()) || null;
+}
+
+function matches() {
+  if (!users || !who) return [];
+  const q = who.toLowerCase();
+  const starts = users.filter((u) => u.toLowerCase().startsWith(q));
+  const inside = users.filter((u) => !u.toLowerCase().startsWith(q) && u.toLowerCase().includes(q));
+  return [...starts, ...inside].slice(0, 6);
+}
+
+function renderWho() {
+  const box = $("who");
+  box.textContent = "";
+  if (who) box.append(el("span", "", who), el("span", "caret"));
+  else box.append(el("span", "placeholder", "Typ je naam in RevBank"));
+  box.classList.toggle("match", !!matchedUser());
+  renderSuggest();
+  updateChoose();
+}
+
+function renderSuggest() {
+  const list = $("suggest");
+  list.textContent = "";
+  if (!users) {
+    list.innerHTML = `<span class="hint">${icon("loader-circle", "spin")}Namen laden…</span>`;
+    return;
+  }
+  if (!who) return;
+  const found = matches();
+  if (!found.length) {
+    list.append(el("span", "hint", `Geen naam in RevBank begint met “${who}”.`));
+    return;
+  }
+  for (const name of found) {
+    const b = el("button", "btn" + (name.toLowerCase() === who.toLowerCase() ? " exact" : ""), name);
+    b.type = "button";
+    b.onclick = () => { who = name; renderWho(); armClose(60000); };
+    list.append(b);
+  }
+}
+
+// Rows like a real QWERTY keyboard: each row starts half a key further right.
+// [start column (1-based, of 24), keys...]; a key is 2 columns, [label, icon, action, span] for wide ones.
+const KEYBOARD = [
+  [1, ..."1234567890-_"],
+  [2, ..."qwertyuiop", ["Wis", "delete", () => type(null), 3]],
+  [3, ..."asdfghjkl", ".", "@"],
+  [4, ..."zxcvbnm", ["Wis alles", "x", () => type(""), 7]],
+];
+
+function buildKeyboard() {
+  const osk = $("osk");
+  KEYBOARD.forEach(([start, ...keys], row) => {
+    let col = start;   // every key gets an explicit column: nothing left to auto-placement
+    for (const k of keys) {
+      const b = el("button");
+      b.type = "button";
+      let span = 2;
+      if (typeof k === "string") {
+        b.textContent = k;
+        b.onclick = () => type(k);
+      } else {
+        const [label, iconName, fn, wide] = k;
+        b.className = "fn";
+        b.innerHTML = icon(iconName) + `<span>${label}</span>`;
+        b.setAttribute("aria-label", label === "Wis" ? "Laatste letter wissen" : "Alles wissen");
+        b.onclick = fn;
+        span = wide;
+      }
+      b.style.gridArea = `${row + 1} / ${col} / ${row + 2} / ${col + span}`;
+      col += span;
+      osk.append(b);
+    }
+  });
+}
+
+function type(c) {
+  if (chooseBtn.dataset.sending === "1") return;
+  who = c === null ? who.slice(0, -1) : c === "" ? "" : (who + c).slice(0, 40);
+  note("");
+  renderWho();
+  armClose(60000);
+}
+
+// ---- primary button ----
 chooseBtn.onclick = async () => {
   if (!current) return;
+  if (revbank && step === "product") return showStep("pay");
   const s = current;
+  const user = revbank ? matchedUser() : null;
+  if (revbank && !user) return;
   chooseBtn.dataset.sending = "1";
-  updateChoose(state.power === false ? "Automaat aanzetten…" : "Bezig…", "loader-circle");
-  pickNote.textContent = "";
+  updateChoose(revbank ? "Betalen…" : state.power === false ? "Automaat aanzetten…" : "Bezig…", "loader-circle");
+  note("");
   try {
-    const res = await fetch("/api/select", {
+    const res = await fetch(revbank ? "/api/buy" : "/api/select", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slot: s.code }),
+      body: JSON.stringify(revbank ? { slot: s.code, user } : { slot: s.code }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    updateChoose(`${s.code} gekozen`, "check");
-    pickNote.textContent = "De automaat geeft je keuze uit.";
-    armClose(2500);
+    updateChoose(revbank ? `Betaald door ${data.account}` : `${s.code} gekozen`, "check");
+    note("De automaat geeft je keuze uit.", "ok");
+    armClose(3500);
   } catch (e) {
-    pickNote.textContent = "";
-    toast(`${s.code} kiezen lukte niet: ${e.message}. Probeer het opnieuw.`, "error");
+    chooseBtn.dataset.sending = "";
+    note(e.message, "err");
     updateChoose();
+    armClose(revbank ? 60000 : 20000);
   } finally {
     chooseBtn.dataset.sending = "";
   }
 };
 
-document.getElementById("cancel").onclick = closePick;
+$("cancel").onclick = () => {
+  if (step === "pay" && chooseBtn.dataset.sending !== "1") { showStep("product"); armClose(20000); }
+  else closePick();
+};
 
+buildKeyboard();
 connectLive({
   display: (d) => applyDisplay(d, { kiosk: true }),
   ibutton: ibuttonToast,
@@ -169,17 +358,18 @@ connectLive({
     if (current && !chooseBtn.dataset.sending && !chooseBtn.classList.contains("done")) updateChoose();
   },
   products: (data) => {
+    revbank = !!data.revbank;
     renderMachine(machineEl, data, openPick);
     if (current) {             // product changed while the dialog was open
       const s = data.slots[current.code];
-      s.empty ? closePick() : (current = s);
+      if (s.empty) closePick(); else current = s;
     }
   },
   close: () => {
     state = { connected: false };
     showState(state);
     setOffline(true);
-    document.getElementById("statustext").textContent = "Geen verbinding";
+    $("statustext").textContent = "Geen verbinding";
   },
 });
 </script>
