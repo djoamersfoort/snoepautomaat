@@ -9,6 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG REVBANK_REF=78149ed
 RUN git clone -q https://github.com/revspace/revbank.git /opt/revbank \
     && git -C /opt/revbank checkout -q "$REVBANK_REF"
+# Like bank.bitlair.nl: more than 30 completions -> "(N candidates; type more ...)"
+COPY bitlair-completion.pl /tmp/bitlair-completion.pl
+RUN perl -0pi /tmp/bitlair-completion.pl /opt/revbank/lib/RevBank/Prompt.pm
 RUN useradd -m -s /bin/sh bank && mkdir -p /run/sshd
 COPY revbank-shell /usr/local/bin/revbank-shell
 COPY sshd/revbank.conf /etc/ssh/sshd_config.d/revbank.conf

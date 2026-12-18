@@ -39,6 +39,12 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x07|\r")
 # value can never become a second command.
 SAFE_WORD = re.compile(r"^[^\s;'\"\\]{1,200}$")
 PREFIXES = string.ascii_lowercase + string.digits + "_-.@!"
+# Characters tried after a prefix that has too many matches to be listed.
+NARROW = string.ascii_lowercase + string.digits + "_-.@!+#~$%&*"
+# bank.bitlair.nl doesn't list long completion lists, it says
+# "(51 candidates; type more to narrow the list)".
+CANDIDATES = re.compile(r"\((\d+) candidates; type more[^)]*\)")
+MAX_QUERIES = 4000
 USERS_MAX_AGE_S = 10 * 60
 
 
@@ -108,6 +114,7 @@ NAME_PROMPTS = (("log", "Username"), ("give", "Beneficiary"))
 def parse_completions(text: str, label: str = "Beneficiary") -> list[str]:
     """Words readline listed for one prefix (Esc ? output)."""
     t = clean(text)
+    t = CANDIDATES.sub("", t)
     t = re.sub(r"Display all \d+ possibilities\? \(y or n\)\s*y?", "", t)
     t = t.replace("--More--", "")
     lines = t.split("\n")[1:]                  # first line echoes the prefix
@@ -176,6 +183,12 @@ class RevBank:
 
     # -- user names (tab completion) --
     async def users(self, refresh: bool = False) -> list[str]:
+        """The cached names. When they are old, the kiosk gets them straight away and a
+        fresh list is fetched in the background (that can take a while)."""
+        if self._users and not refresh:
+            if time.time() - self._users_at > USERS_MAX_AGE_S and not self._users_lock.locked():
+                asyncio.ensure_future(self.users(refresh=True))
+            return self._users
         async with self._users_lock:
             if refresh or not self._users or time.time() - self._users_at > USERS_MAX_AGE_S:
                 loop = asyncio.get_running_loop()
@@ -242,17 +255,39 @@ class RevBank:
                 read(quiet=0.7, timeout=4)
             if label is None:
                 raise RuntimeError("no prompt that completes user names ('log', 'give'). RevBank said: " + tail())
-            prompt = label.encode() + rb"[^\n]*: \S*$"
+            # A list or a count always ends with a new line and the prompt again.
+            prompt = rb"\n[^\n]*" + label.encode() + rb"[^\n]*: \S*$"
             names: dict[str, str] = {}
-            for prefix in PREFIXES:
+            counts: dict[str, int] = {}       # prefix -> RevBank's count, when it wouldn't list
+            queue = list(PREFIXES)
+            queries = 0
+            while queue:
+                prefix = queue.pop(0)
+                queries += 1
+                if queries > MAX_QUERIES:
+                    raise RuntimeError(f"gave up after {MAX_QUERIES} completion queries")
                 os.write(master, prefix.encode() + b"\x1b?")     # readline: possible-completions
-                out = read(until=prompt + rb"|\x07|y or n", timeout=3)
+                out = read(until=prompt + rb"|\x07|y or n", timeout=4)
                 if b"y or n" in out:
                     os.write(master, b"y")
                     out += read(until=prompt, timeout=10)
-                for w in parse_completions(out.decode("utf-8", "replace"), label):
-                    names.setdefault(w.lower(), w)
+                text = out.decode("utf-8", "replace")
+                m = CANDIDATES.search(clean(text))
+                if m:
+                    # Too many to list: try one character more (depth first).
+                    counts[prefix] = int(m.group(1))
+                    queue[0:0] = [prefix + c for c in NARROW]
+                else:
+                    for w in parse_completions(text, label):
+                        names.setdefault(w.lower(), w)
                 os.write(master, b"\x15")   # Ctrl-U: clear the line (its redraw lands on the next echo line)
+            # Check against RevBank's own counts. A shortfall means names with
+            # characters we don't try, or a name that is itself such a prefix.
+            for prefix, n in counts.items():
+                found = sum(1 for k in names if k.startswith(prefix))
+                if found < n:
+                    log.warning("RevBank users: %d of %d names starting with %r found", found, n, prefix)
+            log.info("RevBank users: %d names, %d completion queries", len(names), queries)
             os.write(master, b"abort\r")
             read(quiet=0.5, timeout=3)
             if debug:

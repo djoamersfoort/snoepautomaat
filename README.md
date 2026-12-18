@@ -239,7 +239,12 @@ RevBank transactions, and each only once. The product is not taken back.
 **User names.** RevBank has no plain list of accounts. The server opens an interactive
 session and types `log` (or `give` if that is missing). Their "Username" / "Beneficiary"
 prompt completes user names only. For each starting character it asks readline for the
-completions, then aborts. Nothing is booked. It takes a few seconds and runs in the background.
+completions, then aborts. Nothing is booked. When a letter has too many names,
+bank.bitlair.nl answers "(51 candidates; type more to narrow the list)" instead of a list; the
+server then tries one character more (`sa`, `sb`, …) until RevBank lists them, and checks the
+result against that count. This takes a few hundred queries (about 20 s) and runs in the
+background: the kiosk keeps using the previous list meanwhile. The dev RevBank in `dev/revbank`
+behaves the same way (more than 30 matches gives the count).
 
 **How often:** prices every 15 minutes, on every save and with **Prijzen vernieuwen**. User
 names when someone opens the payment step, kept for 10 minutes, also refreshed every 15
