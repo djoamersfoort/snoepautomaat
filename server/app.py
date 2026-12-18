@@ -1434,11 +1434,25 @@ def set_password(args: argparse.Namespace) -> None:
     print(f"Admin login set for '{user}' ({auth.path}). Existing sessions are logged out.")
 
 
+def revbank_users(args: argparse.Namespace) -> None:
+    """Diagnostics: fetch the RevBank user names the way the service does."""
+    if not args.revbank:
+        sys.exit("SNOEP_REVBANK is not set (see /etc/default/snoep)")
+    rb = RevBank(args.revbank, args.revbank_port, args.revbank_key, Path(args.data) / "revbank_known_hosts")
+    t = time.time()
+    try:
+        names = rb._fetch_users(debug=args.debug)
+    except Exception as e:
+        sys.exit(f"Reading user names failed: {e}")
+    shown = ", ".join(names[:20]) + (" …" if len(names) > 20 else "")
+    print(f"{len(names)} user names in {time.time() - t:.1f}s: {shown}")
+
+
 def main() -> None:
     env = os.environ.get
     default_data = env("SNOEP_DATA", str(Path(__file__).resolve().parent / "data"))
     p = argparse.ArgumentParser(description="Snoepautomaat web interface")
-    p.add_argument("command", nargs="?", default="serve", choices=["serve", "set-password"])
+    p.add_argument("command", nargs="?", default="serve", choices=["serve", "set-password", "revbank-users"])
     p.add_argument("--host", default=env("SNOEP_HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("SNOEP_PORT", "8080")))
     p.add_argument("--admin-host", default=env("SNOEP_ADMIN_HOST", "0.0.0.0"))
@@ -1454,12 +1468,15 @@ def main() -> None:
     p.add_argument("--revbank-key", default=env("SNOEP_REVBANK_KEY", ""),
                    help="ssh private key for RevBank (default: ~/.ssh keys of the service user)")
     p.add_argument("--user", default="admin", help="username for set-password")
+    p.add_argument("--debug", action="store_true", help="revbank-users: print the whole RevBank session")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
     if args.command == "set-password":
         set_password(args)
+    elif args.command == "revbank-users":
+        revbank_users(args)
     else:
         asyncio.run(serve(args))
 

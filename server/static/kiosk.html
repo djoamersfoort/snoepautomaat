@@ -134,6 +134,8 @@ let step = "product";    // product | pay
 let who = "";            // typed RevBank name
 let users = null;        // RevBank names (fetched when someone pays)
 let usersAt = 0;
+let usersError = null;   // why the names could not be loaded (shown instead of "no match")
+let usersTried = 0;
 let closeTimer;
 
 // Tapping a product already switches the machine on (and restarts its 2-minute
@@ -211,17 +213,24 @@ function updateChoose(text, iconName) {
 }
 
 // ---- who pays: RevBank names, filtered as you type ----
+let usersLoading = false;
 async function loadUsers() {
-  if (users && Date.now() - usersAt < 5 * 60000) return;
+  if (usersLoading || (users && users.length && Date.now() - usersAt < 5 * 60000)) return;
+  usersLoading = true;
+  usersTried = Date.now();
   if (!users) renderSuggest();
   try {
     const res = await fetch("/api/users");
-    const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.error);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!data.users.length) throw new Error("RevBank gaf geen namen");
     users = data.users;
     usersAt = Date.now();
+    usersError = null;
   } catch (e) {
-    if (!users) { users = []; note("RevBank is nu niet bereikbaar. Probeer het zo opnieuw.", "err"); }
+    usersError = e.message;
+  } finally {
+    usersLoading = false;
   }
   renderWho();
 }
@@ -252,6 +261,10 @@ function renderWho() {
 function renderSuggest() {
   const list = $("suggest");
   list.textContent = "";
+  if (usersError && !(users && users.length)) {
+    list.innerHTML = `<span class="hint">${icon("triangle-alert")}Namen ophalen uit RevBank lukte niet. Probeer het zo opnieuw.</span>`;
+    return;
+  }
   if (!users) {
     list.innerHTML = `<span class="hint">${icon("loader-circle", "spin")}Namen laden…</span>`;
     return;
@@ -311,6 +324,7 @@ function type(c) {
   note("");
   renderWho();
   armClose(60000);
+  if (usersError && Date.now() - usersTried > 10000) loadUsers();   // try again
 }
 
 // ---- primary button ----

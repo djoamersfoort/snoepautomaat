@@ -10,10 +10,11 @@ container in dev/revbank), so
 RevBank always exits 0, so results are read from its text output.
 
 There is no plain list of users. RevBank's tab completion only lists names for
-a non-empty prefix, and the "give" command's "Beneficiary" prompt completes
-user names only. So an interactive session (ssh -tt) types "give", then for
-each starting character asks readline for the possible completions (Esc ?),
-and aborts at the end. Nothing is booked.
+a non-empty prefix, and some prompts complete user names only: "log" asks for a
+"Username" (core users plugin, always there), "give" for a "Beneficiary". So an
+interactive session (ssh -tt) types one of those, then for each starting
+character asks readline for the possible completions (Esc ?), and aborts at the
+end. Nothing is booked.
 """
 from __future__ import annotations
 
@@ -100,13 +101,17 @@ def parse_payment(text: str, barcode: str = "", user: str = "") -> dict:
     raise RevBankError("RevBank heeft de betaling niet afgerond", "error")
 
 
-def parse_completions(text: str) -> list[str]:
+# Commands whose prompt completes user names only: (command, prompt label).
+NAME_PROMPTS = (("log", "Username"), ("give", "Beneficiary"))
+
+
+def parse_completions(text: str, label: str = "Beneficiary") -> list[str]:
     """Words readline listed for one prefix (Esc ? output)."""
     t = clean(text)
     t = re.sub(r"Display all \d+ possibilities\? \(y or n\)\s*y?", "", t)
     t = t.replace("--More--", "")
     lines = t.split("\n")[1:]                  # first line echoes the prefix
-    body = "\n".join(lines).rsplit("Beneficiary:", 1)[0]
+    body = "\n".join(lines).rsplit(label, 1)[0]
     return [w for w in body.split() if w != "abort"]
 
 
@@ -185,55 +190,78 @@ class RevBank:
                     log.info("RevBank: %d user names", len(names))
             return self._users
 
-    def _fetch_users(self) -> list[str]:
+    def _fetch_users(self, debug: bool = False) -> list[str]:
         master, slave = pty.openpty()
         # A tall window, so readline never pages the list with --More--.
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 4000, 250, 0, 0))
+        # A service has no TERM; without one the remote readline may not list completions.
+        env = {**os.environ, "TERM": os.environ.get("TERM") or "xterm"}
         proc = subprocess.Popen(self._ssh(tty=True), stdin=slave, stdout=slave, stderr=slave,
-                                start_new_session=True, close_fds=True)
+                                start_new_session=True, close_fds=True, env=env)
         os.close(slave)
-        buf = b""
+        transcript = bytearray()
 
-        def read_until(pattern: bytes, timeout: float) -> bool:
-            nonlocal buf
-            end = time.time() + timeout
+        def read(until: bytes | None = None, timeout: float = 5, quiet: float | None = None) -> bytes:
+            """New output until `until` matches it, or nothing new arrived for `quiet` s."""
+            buf = b""
+            end = last = time.time()
+            end += timeout
             while time.time() < end:
                 r, _, _ = select.select([master], [], [], 0.05)
                 if r:
                     try:
                         chunk = os.read(master, 65536)
                     except OSError:
-                        return False
+                        break
                     if not chunk:
-                        return False
+                        break
                     buf += chunk
-                    if b"--More--" in buf[-200:]:
+                    transcript.extend(chunk)
+                    last = time.time()
+                    if b"--More--" in chunk:
                         os.write(master, b" ")
-                if re.search(pattern, buf):
-                    return True
-            return False
+                if until is not None and re.search(until, buf):
+                    break
+                if quiet is not None and buf and time.time() - last > quiet:
+                    break
+            return buf
+
+        def tail() -> str:
+            return clean(transcript.decode("utf-8", "replace"))[-400:].strip()
 
         try:
-            if not read_until(rb">(?:\x1b\[0m)? $", 15):
-                raise RuntimeError("no RevBank prompt: " + clean(buf.decode("utf-8", "replace"))[-200:])
-            buf = b""
-            os.write(master, b"give\r")
-            if not read_until(rb"Beneficiary: $", 10):
-                raise RuntimeError("no Beneficiary prompt")
+            read(quiet=1.5, timeout=20)                       # welcome text and first prompt
+            label = None
+            for command, candidate in NAME_PROMPTS:
+                os.write(master, command.encode() + b"\r")
+                out = read(until=candidate.encode() + rb"[^\n]*: ?$", timeout=8)
+                if re.search(candidate.encode() + rb"[^\n]*: ?$", out):
+                    label = candidate
+                    break
+                os.write(master, b"\x15abort\r")               # not here: back to the main prompt
+                read(quiet=0.7, timeout=4)
+            if label is None:
+                raise RuntimeError("no prompt that completes user names ('log', 'give'). RevBank said: " + tail())
+            prompt = label.encode() + rb"[^\n]*: \S*$"
             names: dict[str, str] = {}
             for prefix in PREFIXES:
-                buf = b""
                 os.write(master, prefix.encode() + b"\x1b?")     # readline: possible-completions
-                read_until(rb"Beneficiary: \S*$|\x07|y or n", 3)
-                if b"y or n" in buf:
+                out = read(until=prompt + rb"|\x07|y or n", timeout=3)
+                if b"y or n" in out:
                     os.write(master, b"y")
-                    read_until(rb"Beneficiary: \S*$", 10)
-                for w in parse_completions(buf.decode("utf-8", "replace")):
+                    out += read(until=prompt, timeout=10)
+                for w in parse_completions(out.decode("utf-8", "replace"), label):
                     names.setdefault(w.lower(), w)
-                os.write(master, b"\x15")                        # Ctrl-U: clear the line
+                os.write(master, b"\x15")   # Ctrl-U: clear the line (its redraw lands on the next echo line)
             os.write(master, b"abort\r")
-            read_until(rb">(?:\x1b\[0m)? $", 5)
+            read(quiet=0.5, timeout=3)
+            if debug:
+                print(clean(transcript.decode("utf-8", "replace")))
+            if not names:
+                raise RuntimeError(f"the '{label}' prompt listed no names. RevBank said: " + tail())
             return sorted(names.values(), key=str.lower)
+        except OSError as e:   # the session ended (ssh failed, or RevBank closed it)
+            raise RuntimeError(f"the ssh session ended ({e}). Output: " + (tail() or "none")) from None
         finally:
             try:
                 os.close(master)

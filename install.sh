@@ -182,12 +182,17 @@ if [[ -n "${SNOEP_REVBANK:-}" ]]; then
   fi
   if [[ -f "$KEY" ]]; then
     # One harmless command ('abort') checks the key and records the host key.
-    if runuser -u "$APP_USER" -- ssh -i "$KEY" -p "${SNOEP_REVBANK_PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10 \
+    # Only exit code 255 means ssh itself failed; RevBank may end 'abort' with another
+    # non-zero code (Bitlair's does), which still means it was reached.
+    rc=0
+    out="$(runuser -u "$APP_USER" -- ssh -i "$KEY" -p "${SNOEP_REVBANK_PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10 \
          -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="${SNOEP_DATA:-$DATA_DIR}/revbank_known_hosts" \
-         -o LogLevel=ERROR "$SNOEP_REVBANK" -- abort >/dev/null 2>&1; then
+         -o LogLevel=ERROR "$SNOEP_REVBANK" -- abort 2>&1)" || rc=$?
+    if [[ $rc -ne 255 ]]; then
       echo "RevBank reachable."
     else
       echo "RevBank NOT reachable with $KEY. Products stay 'niet beschikbaar' until it is."
+      echo "ssh said: ${out:-nothing}"
       echo "Check: sudo -u $APP_USER ssh -i $KEY $SNOEP_REVBANK -- abort"
     fi
   fi

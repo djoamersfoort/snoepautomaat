@@ -237,9 +237,23 @@ purchases and mistakes. It only accepts transactions the kiosk made itself, neve
 RevBank transactions, and each only once. The product is not taken back.
 
 **User names.** RevBank has no plain list of accounts. The server opens an interactive
-session, types `give`, and at the "Beneficiary" prompt (which only completes user names)
-asks readline for the completions of each starting character, then aborts. Nothing is booked.
-The list is refreshed every 10 minutes.
+session and types `log` (or `give` if that is missing). Their "Username" / "Beneficiary"
+prompt completes user names only. For each starting character it asks readline for the
+completions, then aborts. Nothing is booked. It takes a few seconds and runs in the background.
+
+**How often:** prices every 15 minutes, on every save and with **Prijzen vernieuwen**. User
+names when someone opens the payment step, kept for 10 minutes, also refreshed every 15
+minutes and with **Prijzen vernieuwen** (its message shows how many names RevBank gave).
+
+If the kiosk says the names couldn't be loaded, check from the server:
+
+```bash
+sudo -u snoep bash -c 'set -a; . /etc/default/snoep; python3 /opt/snoep/app.py revbank-users'
+sudo -u snoep bash -c 'set -a; . /etc/default/snoep; python3 /opt/snoep/app.py revbank-users --debug'
+```
+
+The first prints how many names it found; `--debug` also prints the whole RevBank session.
+The reason also appears in `journalctl -u snoep` ("Could not read RevBank users").
 
 ## Security notes
 
