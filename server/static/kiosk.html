@@ -47,6 +47,14 @@
   #pick .actions .icon { width: 24px; height: 24px; }
   .pick-note { display: flex; align-items: center; gap: var(--s2); min-height: 24px; color: var(--muted); font-size: var(--text-sm); }
   .pick-note.err { color: var(--danger); font-size: var(--text-body); }
+  .pair-help { margin: calc(-1 * var(--s2)) 0 0; color: var(--muted); font-size: var(--text-sm); }
+  .ib-hint { display: flex; align-items: center; gap: var(--s2); padding-top: var(--s4); border-top: 1px solid var(--line);
+    color: var(--muted); font-size: var(--text-sm); }
+  .ib-hint[hidden] { display: none; }
+  .ib-hint b { color: var(--ink); font-weight: 600; }
+  .ib-hint .icon { width: 24px; height: 24px; }
+  .ib-hint > span:last-child { margin-left: auto; color: var(--dominant); }
+  .ib-hint > span:last-child .icon { width: 32px; height: 32px; }
   .pick-note.err .icon { width: 24px; height: 24px; }
   .pick-note .icon { width: 20px; height: 20px; }
 
@@ -106,6 +114,7 @@
     <div class="pay" id="payview" hidden>
       <div class="pay-head"><b id="payname"></b><span class="price" id="payprice"></span></div>
       <h2 id="wholabel">Wie betaalt?</h2>
+      <p class="pair-help" id="pairhelp" hidden>Kies één keer je eigen RevBank-naam. Daarna betaal je met alleen je iButton.</p>
       <div class="who" id="who" role="textbox" aria-labelledby="wholabel" aria-live="polite"></div>
       <div class="suggest" id="suggest" aria-label="Namen in RevBank"></div>
     </div>
@@ -115,6 +124,9 @@
       <button class="btn primary" id="choose">Kies</button>
     </div>
     <div class="pick-note" id="picknote" role="status"></div>
+    <div class="ib-hint" id="ibhint" hidden>
+      <span data-icon="key-round"></span><span>Of houd je <b>iButton</b> tegen de lezer rechtsonder</span><span data-icon="arrow-down-right"></span>
+    </div>
   </div>
   <div class="osk" id="osk" role="group" aria-label="Toetsenbord"></div>
 </div>
@@ -131,6 +143,8 @@ let state = { connected: false, ready: false, busy: false };
 let revbank = false;     // sell through RevBank (prices from RevBank, pay with a user name)
 let current = null;      // slot shown in the dialog
 let step = "product";    // product | pay
+let ibuttonPay = false;  // pay by scanning an iButton (RevBank + LDAP)
+let pairToken = null;    // set while a new shared (DJO) iButton asks who it is
 let who = "";            // typed RevBank name
 let users = null;        // RevBank names (fetched when someone pays)
 let usersAt = 0;
@@ -177,10 +191,15 @@ function armClose(ms) {
   closeTimer = setTimeout(closePick, ms);
 }
 
-function showStep(name) {
+// mode "pair": a new shared (DJO) iButton was scanned; ask whose it is, once.
+function showStep(name, mode = "name") {
   step = name;
+  if (mode !== "pair") pairToken = null;
   pick.classList.toggle("paying", name === "pay");
   $("payview").hidden = name !== "pay";
+  $("wholabel").textContent = mode === "pair" ? "Nieuwe DJO-iButton. Wie ben jij?" : "Wie betaalt?";
+  $("pairhelp").hidden = mode !== "pair";
+  $("ibhint").hidden = !(revbank && ibuttonPay) || mode === "pair";
   chooseBtn.classList.remove("done", "busy");
   note("");
   if (name === "pay") {
@@ -202,7 +221,10 @@ function updateChoose(text, iconName) {
     if (!ok) label = "Automaat niet verbonden";
     else if (!revbank) label = `Kies ${current ? current.code : ""}`;
     else if (step === "product") label = "Betalen";
-    else { label = `Betaal ${current ? formatPrice(current.price) : ""}`; enabled = !!matchedUser(); }
+    else {
+      label = `${pairToken ? "Koppel en betaal" : "Betaal"} ${current ? formatPrice(current.price) : ""}`;
+      enabled = !!matchedUser();
+    }
   }
   chooseBtn.disabled = !enabled || chooseBtn.dataset.sending === "1" || iconName === "check";
   chooseBtn.classList.toggle("busy", iconName === "loader-circle");
@@ -328,19 +350,24 @@ function type(c) {
 }
 
 // ---- primary button ----
-chooseBtn.onclick = async () => {
+chooseBtn.onclick = () => {
   if (!current) return;
   if (revbank && step === "product") return showStep("pay");
-  const s = current;
   const user = revbank ? matchedUser() : null;
   if (revbank && !user) return;
+  pay(revbank ? (pairToken ? { ibutton: pairToken, user } : { user }) : {});
+};
+
+// Pay (RevBank) or just press the keys. body: {user} | {ibutton: token[, user]}
+async function pay(body) {
+  const s = current;
   chooseBtn.dataset.sending = "1";
   updateChoose(revbank ? "Betalen…" : state.power === false ? "Automaat aanzetten…" : "Bezig…", "loader-circle");
   note("");
   try {
     const res = await fetch(revbank ? "/api/buy" : "/api/select", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(revbank ? { slot: s.code, user } : { slot: s.code }),
+      body: JSON.stringify({ slot: s.code, ...body }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -355,7 +382,30 @@ chooseBtn.onclick = async () => {
   } finally {
     chooseBtn.dataset.sending = "";
   }
-};
+}
+
+// An iButton was scanned and looked up (server sends a one-time token, never the id).
+function onIbuttonAuth(ev) {
+  if (!ibuttonPay || !revbank) return;
+  if (!current) {   // no product chosen yet
+    if (ev.error) toast(ev.error, "error", "key-round");
+    else if (ev.pair) toast("DJO-iButton herkend. Kies een product en houd hem dan tegen de lezer.", "info", "key-round");
+    else toast(`Hoi ${ev.user}. Kies een product en houd je iButton dan tegen de lezer.`, "info", "key-round");
+    return;
+  }
+  if (chooseBtn.dataset.sending === "1" || chooseBtn.classList.contains("done")) return;
+  armClose(60000);
+  if (ev.error) return note(ev.error, "err");
+  if (ev.pair) {
+    showStep("pay", "pair");
+    pairToken = ev.token;
+    return updateChoose();
+  }
+  if (step !== "pay") showStep("pay");      // the iButton replaces typing and the Pay button
+  who = ev.user;
+  renderWho();
+  pay({ ibutton: ev.token });
+}
 
 $("cancel").onclick = () => {
   if (step === "pay" && chooseBtn.dataset.sending !== "1") { showStep("product"); armClose(20000); }
@@ -365,7 +415,8 @@ $("cancel").onclick = () => {
 buildKeyboard();
 connectLive({
   display: (d) => applyDisplay(d, { kiosk: true }),
-  ibutton: ibuttonToast,
+  ibutton: (ev) => { if (!(ibuttonPay && revbank)) ibuttonToast(ev); },   // else ibutton_auth follows
+  ibutton_auth: onIbuttonAuth,
   state: (s) => {
     state = s;
     showState(s);
@@ -373,6 +424,7 @@ connectLive({
   },
   products: (data) => {
     revbank = !!data.revbank;
+    ibuttonPay = !!data.ibutton_pay;
     renderMachine(machineEl, data, openPick);
     if (current) {             // product changed while the dialog was open
       const s = data.slots[current.code];

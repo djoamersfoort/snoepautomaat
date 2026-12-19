@@ -21,7 +21,7 @@ APP_USER=snoep
 CONFIG=/etc/default/snoep
 UNIT=/etc/systemd/system/snoep.service
 PW_TOOL=/usr/local/bin/snoep-set-password
-PACKAGES=(python3 python3-aiohttp python3-serial python3-pil python3-paho-mqtt python3-pyzbar openssh-client curl)
+PACKAGES=(python3 python3-aiohttp python3-serial python3-pil python3-paho-mqtt python3-pyzbar python3-ldap3 openssh-client curl)
 KIOSK=1
 HIDE_CURSOR=1
 UPDATE=0
@@ -113,6 +113,28 @@ SNOEP_REVBANK_PORT=22
 SNOEP_REVBANK_KEY=$DATA_DIR/.ssh/id_ed25519
 EOF
 grep -q '^SNOEP_DATA=' "$CONFIG" || printf '\n# Products, pictures and admin login.\nSNOEP_DATA=%s\n' "$DATA_DIR" >> "$CONFIG"
+# iButton payments: LDAP settings in their own file, readable only by root and the
+# service (it holds the LDAP admin password). Never overwritten once it exists.
+LDAP_CONFIG=/etc/snoep/ldap.env
+install -d -m 755 /etc/snoep
+if [[ ! -f "$LDAP_CONFIG" ]]; then
+  step "Creating $LDAP_CONFIG (fill it in for iButton payments)"
+  install -m 640 -o root -g "$APP_USER" /dev/null "$LDAP_CONFIG"
+  cat > "$LDAP_CONFIG" <<'EOF'
+# iButton payments: Bitlair's LDAP gives the RevBank account of a scanned iButton.
+# Fill in all four, then: sudo systemctl restart snoep
+# Check one:  sudo -u snoep python3 /opt/snoep/app.py ldap-lookup 33801c2a050000ba
+BITLAIR_LDAP_URL=
+BITLAIR_LDAP_ADMIN_DN=
+BITLAIR_LDAP_ADMIN_PASSWORD=
+BITLAIR_LDAP_SEARCH_BASE=
+# Only for an ldaps:// server with a self-signed certificate:
+# BITLAIR_LDAP_TLS_VERIFY=no
+EOF
+fi
+chown root:"$APP_USER" "$LDAP_CONFIG"
+chmod 640 "$LDAP_CONFIG"
+
 # shellcheck disable=SC1090
 source "$CONFIG"
 PORT="${SNOEP_PORT:-8080}"
@@ -255,6 +277,7 @@ Kiosk page:     http://${IP:-<this-machine>}:${PORT}
 Admin portal:   ${ADMIN_URL}        (login: sudo snoep-set-password to set/change)
 Service:        sudo systemctl status snoep    |  logs: journalctl -u snoep -f
 Config:         $CONFIG
+iButton LDAP:   $LDAP_CONFIG
 Data:           ${SNOEP_DATA:-$DATA_DIR}
 Update later:   sudo $SRC_DIR/update.sh
 EOF

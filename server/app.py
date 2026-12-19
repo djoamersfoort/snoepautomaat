@@ -61,6 +61,8 @@ import serial
 from aiohttp import WSMsgType, web
 
 import barcodes
+import ibutton_ldap
+from ibutton_ldap import IButtonDirectory, LdapError, Pairings, SHARED_ACCOUNTS
 from revbank import RevBank, RevBankError, SAFE_WORD
 
 try:
@@ -180,6 +182,7 @@ class Machine:
         self.history: deque[dict] = deque(maxlen=400)
         self.sockets: dict[web.WebSocketResponse, bool] = {}  # ws -> is admin
         self.ibuttons: IButtons | None = None  # numbers per iButton, set in serve()
+        self.on_ibutton_scan = None              # Shop: pay with an iButton
         self._stop = threading.Event()
 
     # -- lifecycle --
@@ -317,6 +320,8 @@ class Machine:
         # Kiosk only gets the number, not the raw id: that is a personal key.
         self.broadcast(ev, admin_only=True)
         self.broadcast({k: v for k, v in ev.items() if k != "id"}, kiosk_only=True)
+        if ev["ok"] and self.on_ibutton_scan:
+            self.on_ibutton_scan(ev["id"])
 
     def _on_disconnect(self, port: str) -> None:
         self._set_state(dict(connected=False, ready=False, power=None, power_boot_ms=None))
@@ -536,6 +541,7 @@ class Store:
 
     def __init__(self, data_dir: Path):
         self.revbank = False   # prices from RevBank (set in serve())
+        self.ibutton_pay = False  # pay with an iButton (RevBank + LDAP, set in serve())
         self.images = data_dir / "images"
         self.images.mkdir(parents=True, exist_ok=True)
         self.path = data_dir / "products.json"
@@ -595,7 +601,7 @@ class Store:
 
     def public(self) -> dict:
         return {
-            "type": "products", "revbank": self.revbank,
+            "type": "products", "revbank": self.revbank, "ibutton_pay": self.ibutton_pay,
             "rows": [{"row": r, "slots": [f"{r}{n}" for n in nums]} for r, nums in ROWS],
             "slots": {c: self.slot(c) for c in SLOT_CODES},
         }
@@ -666,19 +672,100 @@ class Store:
 
 # ---- RevBank: prices and paying -----------------------------------------------------
 PRICE_REFRESH_S = 15 * 60
+IBUTTON_TOKEN_S = 120   # a scan can be used to pay for this long
 
 
 class Shop:
     """Sells through RevBank: prices come from RevBank, a sale is paid in RevBank
     before the machine presses the keys, and undone when pressing fails."""
 
-    def __init__(self, rb: RevBank | None, store: Store, machine: Machine, data_dir: Path):
+    def __init__(self, rb: RevBank | None, store: Store, machine: Machine, data_dir: Path,
+                 directory: IButtonDirectory | None = None):
         self.rb = rb
         self.store = store
         self.machine = machine
         self.sales_log = data_dir / "sales.jsonl"
         self.lock = asyncio.Lock()          # one sale at a time
         self.refreshed: float | None = None
+        # iButton payments: LDAP gives the RevBank account; shared (DJO) iButtons are
+        # paired with a person's own account on their first purchase.
+        self.directory = directory
+        self.pairings = Pairings(data_dir)
+        self.scans: dict[str, dict] = {}    # one-time token -> {"id", "t"}, from a physical scan
+
+    @property
+    def ibutton_pay(self) -> bool:
+        return bool(self.rb and self.directory and self.directory.configured)
+
+    # -- iButtons --
+    def on_ibutton(self, ib_id: str) -> None:
+        if self.ibutton_pay:
+            asyncio.ensure_future(self._announce_scan(ib_id))
+
+    async def _announce_scan(self, ib_id: str) -> None:
+        """Look the iButton up and tell the kiosk who it is, with a one-time token
+        it can pay with. The kiosk never gets the iButton id itself."""
+        now = time.time()
+        self.scans = {t: v for t, v in self.scans.items() if now - v["t"] < IBUTTON_TOKEN_S}
+        token = secrets.token_urlsafe(16)
+        self.scans[token] = {"id": ib_id, "t": now}
+        ev = {"type": "ibutton_auth", "token": token}
+        try:
+            ev.update(await self.resolve_ibutton(ib_id))
+        except (LdapError, RevBankError) as e:
+            ev["error"] = str(e)
+        if ev.get("error"):
+            log.info("iButton %s: %s", ib_id, ev["error"])
+        self.machine.broadcast(ev, kiosk_only=True)
+
+    async def resolve_ibutton(self, ib_id: str) -> dict:
+        """{"user": RevBank name} | {"pair": True, "shared": "djo"} | {"error": ...}"""
+        entry = await self.directory.alookup(ib_id)
+        if entry is None:
+            return {"error": "Deze iButton is onbekend bij Bitlair"}
+        account = (entry.get("revbank") or "").strip()
+        if not account:
+            return {"error": "Aan deze iButton hangt geen RevBank-account"}
+        if account.lower() in SHARED_ACCOUNTS:
+            paired = self.pairings.get(ib_id)
+            if not paired:
+                return {"pair": True, "shared": account}
+            account = paired
+        names = {n.lower(): n for n in await self.rb.users()}
+        if account.lower() not in names:
+            return {"error": f"RevBank-account {account} van deze iButton bestaat niet"}
+        return {"user": names[account.lower()]}
+
+    async def buy_with_ibutton(self, code: str, token: str, pair_user: str = "") -> dict:
+        scan = self.scans.get(token)
+        if not scan or time.time() - scan["t"] > IBUTTON_TOKEN_S:
+            raise CommandError("Houd je iButton opnieuw tegen de lezer", 410)
+        try:
+            who = await self.resolve_ibutton(scan["id"])
+        except LdapError as e:
+            raise CommandError(str(e), 503) from None
+        if who.get("error"):
+            raise CommandError(who["error"], 404)
+        if who.get("pair"):
+            names = {n.lower(): n for n in await self.rb.users()}
+            account = names.get(pair_user.strip().lower())
+            if not account:
+                raise CommandError("Kies je eigen naam in RevBank om deze iButton te koppelen", 409)
+            entry = await self.directory.alookup(scan["id"])
+            self.pairings.pair(scan["id"], account, (entry or {}).get("uid"))
+            self._record("paired", f"{who['shared'].upper()}-iButton {scan['id']} gekoppeld aan {account}",
+                         ibutton=scan["id"], user=account)
+            who = {"user": account}
+        self.scans.pop(token, None)          # one purchase per scan
+        return await self.buy(code, who["user"], via="ibutton", ibutton=scan["id"])
+
+    def pairing_list(self) -> list[dict]:
+        out = []
+        for ib_id, p in self.pairings.items.items():
+            number = (self.machine.ibuttons.data["keys"].get(" ".join(re.findall("..", ib_id)).upper(), {})
+                      .get("number") if self.machine.ibuttons else None)
+            out.append({"id": ib_id, "number": number, **p})
+        return sorted(out, key=lambda p: p["paired"], reverse=True)
 
     @property
     def enabled(self) -> bool:
@@ -734,7 +821,7 @@ class Shop:
                 log.warning("RevBank refresh failed: %s", e)
             await asyncio.sleep(PRICE_REFRESH_S)
 
-    async def buy(self, code: str, user: str) -> dict:
+    async def buy(self, code: str, user: str, via: str = "name", ibutton: str | None = None) -> dict:
         slot = self.store.slot(code)
         if not slot["name"] or slot["soldout"]:
             raise CommandError(f"Vak {code} is leeg", 409)
@@ -748,7 +835,9 @@ class Shop:
             m = self.machine
             if not (m.connected and m.ready):
                 raise CommandError("De automaat is niet verbonden. Er is niets afgeschreven.", 503)
-            base = dict(slot=code, name=slot["name"], barcode=slot["barcode"], user=account, price=slot["price"])
+            base = dict(slot=code, name=slot["name"], barcode=slot["barcode"], user=account, price=slot["price"], via=via)
+            if ibutton:
+                base["ibutton"] = ibutton
             try:
                 paid = await self.rb.pay(slot["barcode"], account)
             except RevBankError as e:
@@ -1095,9 +1184,14 @@ async def buy(request: web.Request) -> web.Response:
     body = await read_json(request)
     code = str(body.get("slot", "")).upper()
     user = str(body.get("user", ""))
+    token = str(body.get("ibutton", ""))
     if code not in SLOT_CODES:
         return json_error(f"No slot {code}", 404)
     try:
+        if token:   # paid with a scanned iButton (user = name for a first DJO pairing)
+            if not shop.ibutton_pay:
+                return json_error("iButton payments are not configured", 404)
+            return web.json_response(await shop.buy_with_ibutton(code, token, user))
         return web.json_response(await shop.buy(code, user))
     except CommandError as e:
         return json_error(str(e), e.status)
@@ -1142,6 +1236,25 @@ async def refresh_revbank(request: web.Request) -> web.Response:
     except RevBankError as e:
         return json_error(str(e), 503)
     return web.json_response({"ok": True, "users": n, "refreshed": shop.refreshed})
+
+
+async def ibuttons(request: web.Request) -> web.Response:
+    shop: Shop = request.app["shop"]
+    d = shop.directory
+    return web.json_response({
+        "ok": True, "enabled": shop.ibutton_pay,
+        "ldap": {"configured": bool(d and d.configured), "missing": d.missing() if d else [],
+                 "url": d.url if d else "", "config": d.config_path if d else ""},
+        "revbank": shop.enabled, "pairings": shop.pairing_list()})
+
+
+async def unpair_ibutton(request: web.Request) -> web.Response:
+    shop: Shop = request.app["shop"]
+    ib_id = request.match_info["id"]
+    if not shop.pairings.unpair(ib_id):
+        return json_error("Deze iButton is niet gekoppeld", 404)
+    log.info("iButton %s unpaired in the admin portal", ib_id)
+    return web.json_response({"ok": True})
 
 
 async def sales(request: web.Request) -> web.Response:
@@ -1355,6 +1468,8 @@ def make_admin_app(machine: Machine, store: Store, disp: Display, auth: Auth, sh
     app.router.add_get("/sales", page("sales.html"))
     app.router.add_get("/api/sales", sales)
     app.router.add_post("/api/sales/undo", undo_sale)
+    app.router.add_get("/api/ibuttons", ibuttons)
+    app.router.add_delete("/api/ibuttons/pairings/{id}", unpair_ibutton)
     app.router.add_get("/api/display", display)
     app.router.add_put("/api/settings", update_settings)
     app.router.add_get("/api/status", status)
@@ -1393,7 +1508,14 @@ async def serve(args: argparse.Namespace) -> None:
         rb = RevBank(args.revbank, args.revbank_port, args.revbank_key, data / "revbank_known_hosts")
         store.revbank = True
         log.info("RevBank: %s (port %d)", args.revbank, args.revbank_port)
-    shop = Shop(rb, store, machine, data)
+    directory = IButtonDirectory(ibutton_ldap.load_config())
+    shop = Shop(rb, store, machine, data, directory)
+    machine.on_ibutton_scan = shop.on_ibutton
+    store.ibutton_pay = shop.ibutton_pay
+    if shop.ibutton_pay:
+        log.info("iButton payments: LDAP %s", directory.url)
+    elif rb:
+        log.info("iButton payments off: missing %s in %s", ", ".join(directory.missing()), directory.config_path)
     if rb:
         refresher = asyncio.create_task(shop.run())
 
@@ -1448,11 +1570,30 @@ def revbank_users(args: argparse.Namespace) -> None:
     print(f"{len(names)} user names in {time.time() - t:.1f}s: {shown}")
 
 
+def ldap_lookup(args: argparse.Namespace) -> None:
+    """Diagnostics: look up an iButton in LDAP the way the service does."""
+    d = IButtonDirectory(ibutton_ldap.load_config())
+    if not d.configured:
+        sys.exit(f"LDAP not configured: missing {', '.join(d.missing())} (config: {d.config_path})")
+    if not args.ibutton:
+        sys.exit("Usage: app.py ldap-lookup 33801c2a050000ba")
+    try:
+        entry = d.lookup(args.ibutton)
+    except LdapError as e:
+        sys.exit(f"LDAP: {e}")
+    if entry is None:
+        sys.exit(f"iButton {ibutton_ldap.ibutton_id(args.ibutton)} is not in LDAP")
+    shared = (entry.get("revbank") or "").lower() in SHARED_ACCOUNTS
+    pairing = Pairings(Path(args.data)).get(args.ibutton) if shared else None
+    print(f"{entry['dn']}\n  name: {entry['name']}\n  revbank: {entry['revbank']}"
+          + (f" (shared; paired with {pairing})" if pairing else " (shared; not paired yet)" if shared else ""))
+
+
 def main() -> None:
     env = os.environ.get
     default_data = env("SNOEP_DATA", str(Path(__file__).resolve().parent / "data"))
     p = argparse.ArgumentParser(description="Snoepautomaat web interface")
-    p.add_argument("command", nargs="?", default="serve", choices=["serve", "set-password", "revbank-users"])
+    p.add_argument("command", nargs="?", default="serve", choices=["serve", "set-password", "revbank-users", "ldap-lookup"])
     p.add_argument("--host", default=env("SNOEP_HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("SNOEP_PORT", "8080")))
     p.add_argument("--admin-host", default=env("SNOEP_ADMIN_HOST", "0.0.0.0"))
@@ -1469,6 +1610,7 @@ def main() -> None:
                    help="ssh private key for RevBank (default: ~/.ssh keys of the service user)")
     p.add_argument("--user", default="admin", help="username for set-password")
     p.add_argument("--debug", action="store_true", help="revbank-users: print the whole RevBank session")
+    p.add_argument("ibutton", nargs="?", default="", help="ldap-lookup: iButton id, e.g. 33801c2a050000ba")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -1477,6 +1619,8 @@ def main() -> None:
         set_password(args)
     elif args.command == "revbank-users":
         revbank_users(args)
+    elif args.command == "ldap-lookup":
+        ldap_lookup(args)
     else:
         asyncio.run(serve(args))
 

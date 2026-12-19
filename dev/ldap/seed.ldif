@@ -1,0 +1,50 @@
+dn: dc=bitlair,dc=nl
+objectClass: top
+objectClass: dcObject
+objectClass: organization
+o: bitlair.nl
+dc: bitlair
+
+dn: ou=People,dc=bitlair,dc=nl
+objectClass: organizationalUnit
+ou: People
+
+dn: ou=Guests,dc=bitlair,dc=nl
+objectClass: organizationalUnit
+ou: Guests
+
+# The example from the request: a generic DJO iButton.
+dn: uid=djo1,ou=Guests,dc=bitlair,dc=nl
+objectClass: top
+objectClass: ibuttonHolder
+objectClass: inetOrgPerson
+uid: djo1
+cn: Henk
+sn: de Vries
+description: generieke iButton voor DJO om de lasercutter te gebruiken
+iButtonID: 33801c2a050000ba
+revbank: djo
+
+# fake Arduino key 1 (01 A3 5F 10 00 00 00 7C): a member with their own account
+dn: uid=alice,ou=People,dc=bitlair,dc=nl
+objectClass: top
+objectClass: ibuttonHolder
+objectClass: inetOrgPerson
+uid: alice
+cn: Alice
+sn: Test
+iButtonID: 01a35f100000007c
+revbank: alice
+
+# fake Arduino key 2 (01 22 9B 4E 01 00 00 D1): a DJO iButton (asks who it is once)
+dn: uid=djo2,ou=Guests,dc=bitlair,dc=nl
+objectClass: top
+objectClass: ibuttonHolder
+objectClass: inetOrgPerson
+uid: djo2
+cn: DJO
+sn: Test
+iButtonID: 01229b4e010000d1
+revbank: djo
+
+# fake Arduino key 3 (01 F0 0D CA 02 00 00 3E) is not in LDAP: an unknown iButton.

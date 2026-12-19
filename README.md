@@ -260,6 +260,47 @@ sudo -u snoep bash -c 'set -a; . /etc/default/snoep; python3 /opt/snoep/app.py r
 The first prints how many names it found; `--debug` also prints the whole RevBank session.
 The reason also appears in `journalctl -u snoep` ("Could not read RevBank users").
 
+## Paying with an iButton
+
+With RevBank on, customers can also pay by holding their iButton against the reader
+(bottom right, below the screen). Scanning while a product is open pays straight away,
+without **Betalen** or typing a name. The kiosk shows where the reader is.
+
+The server looks the iButton up in Bitlair's LDAP, like
+
+```bash
+ldapsearch -H $URL -x -D "$ADMIN_DN" -w "$PASSWORD" -b "$SEARCH_BASE" "(iButtonID=33801c2a050000ba)"
+```
+
+and pays with the entry's `revbank` account. The iButton id is the Arduino's 8 bytes as
+lowercase hex (`33 80 1C 2A 05 00 00 BA` → `33801c2a050000ba`).
+
+**Shared DJO iButtons.** When `revbank` is `djo`, the iButton is shared by several people.
+The first purchase asks "Wie ben jij?" and pairs that iButton with the chosen RevBank
+account; after that the iButton alone is enough. Pairings are in
+`/var/lib/snoep/ibutton_pairings.json` and listed under **Instellingen → iButtons**, where
+**Ontkoppelen** removes one (the next purchase asks again).
+
+**Configuration** in `/etc/snoep/ldap.env` (created by `install.sh`, readable only by root and
+the service), then `sudo systemctl restart snoep`:
+
+```
+BITLAIR_LDAP_URL=ldaps://…
+BITLAIR_LDAP_ADMIN_DN=cn=…,dc=bitlair,dc=nl
+BITLAIR_LDAP_ADMIN_PASSWORD=…
+BITLAIR_LDAP_SEARCH_BASE=dc=bitlair,dc=nl
+# BITLAIR_LDAP_TLS_VERIFY=no   # only for a self-signed ldaps:// certificate
+```
+
+Check an iButton from the server:
+
+```bash
+sudo -u snoep python3 /opt/snoep/app.py ldap-lookup 33801c2a050000ba
+```
+
+The kiosk never gets the iButton id: after a scan the server sends it a one-time token
+(valid 2 minutes, one purchase), so nobody can pay "as an iButton" without scanning one.
+
 ## Security notes
 
 - The admin portal uses plain HTTP. Use it on a trusted network only.
@@ -322,5 +363,15 @@ ssh -i dev/revbank/keys/id_ed25519 -p 2222 bank@127.0.0.1 -- 3124480200488   # l
 ```
 
 Test users: `alice`, `bob`, `Charlie` (negative balance), `dave`, `eve`, `lid001`…`lid150`.
+
+A local LDAP with test iButtons (`dev/ldap/seed.ldif`):
+
+```bash
+./dev/ldap/up.sh                          # OpenLDAP on 127.0.0.1:3389
+SNOEP_LDAP_CONFIG=dev/ldap/ldap.env …   python3 server/app.py
+```
+
+The fake Arduino's keys (`kill -USR1`, in turn): key 1 is alice's own iButton, key 2 a shared
+DJO iButton (asks who it is once), key 3 is not in LDAP.
 Test barcodes are in `dev/revbank/data/products`. Reading photos needs `pip install pyzbar`
 (plus libzbar) or `pip install zxing-cpp`.

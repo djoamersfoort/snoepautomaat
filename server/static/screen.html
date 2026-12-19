@@ -41,6 +41,14 @@
   .saved.err .icon { color: var(--danger); }
   .readback { margin-top: var(--s2); font-size: var(--text-sm); color: var(--muted); }
   .readback b { color: var(--ink); font-family: var(--mono); font-weight: 500; }
+  .ldap-state { display: flex; align-items: center; gap: var(--s2); font-size: var(--text-body); }
+  .ldap-state .mono { color: var(--muted); font-size: var(--text-sm); }
+  .pairings { width: 100%; border-collapse: collapse; margin-top: var(--s4); }
+  .pairings th { text-align: left; font-size: var(--text-sm); font-weight: 500; color: var(--muted);
+    padding: var(--s2) var(--s3) var(--s2) 0; border-bottom: 1px solid var(--line-strong); }
+  .pairings td { height: 52px; padding: 0 var(--s3) 0 0; border-bottom: 1px solid var(--line); }
+  .pairings td.act { text-align: right; padding-right: 0; }
+  .pairings .muted { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -112,6 +120,15 @@
         <div class="saved" id="saved-power_boot_ms" role="status"></div>
         <p class="readback" id="arduino-boot"></p>
       </div>
+    </section>
+
+    <section class="setting" aria-labelledby="h-ib">
+      <div>
+        <h2 id="h-ib">iButtons</h2>
+        <p class="help">Betalen met een iButton: LDAP geeft het RevBank-account. Gedeelde DJO-iButtons
+          vragen bij de eerste aankoop wie het is en onthouden dat; ontkoppel er een om dat opnieuw te vragen.</p>
+      </div>
+      <div id="ibuttons" aria-busy="true"></div>
     </section>
   </div>
 </main>
@@ -220,8 +237,74 @@ function showArduinoBoot(s) {
 }
 let lastState = { connected: false };
 
+// ---- iButtons: LDAP status and DJO pairings ----
+async function loadIbuttons() {
+  const box = $("ibuttons");
+  try {
+    const res = await fetch("/api/ibuttons", { cache: "no-store" });
+    if (res.status === 401) { location.href = "/login"; return; }
+    renderIbuttons(await res.json());
+  } catch (e) {
+    box.innerHTML = `<p class="field-error">${icon("triangle-alert")}<span></span></p>`;
+    box.querySelector("span").textContent = `Laden lukte niet: ${e.message}`;
+  } finally { box.removeAttribute("aria-busy"); }
+}
+
+function renderIbuttons(d) {
+  const box = $("ibuttons");
+  box.textContent = "";
+  const st = el("div", "ldap-state");
+  if (d.enabled) {
+    st.innerHTML = `<span class="dot ready"></span><span>LDAP ingesteld</span>`;
+    st.append(el("span", "mono", d.ldap.url));
+  } else if (!d.revbank) {
+    st.innerHTML = `<span class="dot"></span><span>Uit: RevBank staat uit</span>`;
+  } else {
+    st.innerHTML = `<span class="dot"></span><span>Uit: ontbreekt in <span class="mono"></span></span>`;
+    st.querySelector(".mono").textContent = d.ldap.config;
+    box.append(st, el("p", "help mono", d.ldap.missing.join(", ")));
+    return;
+  }
+  box.append(st);
+  if (!d.pairings.length) {
+    box.append(el("p", "help", "Nog geen DJO-iButtons gekoppeld."));
+    return;
+  }
+  const t = el("table", "pairings");
+  t.innerHTML = `<thead><tr><th>iButton</th><th>RevBank</th><th>LDAP</th><th>Sinds</th><th><span class="visually-hidden">Actie</span></th></tr></thead>`;
+  const body = el("tbody");
+  for (const p of d.pairings) {
+    const tr = el("tr");
+    tr.append(el("td", "mono", p.number ? `#${p.number}` : p.id), el("td", "", p.user), el("td", "muted", p.uid || ""),
+      el("td", "muted mono", new Date(p.paired * 1000).toLocaleDateString("nl-NL", { day: "numeric", month: "short" })));
+    const act = el("td", "act");
+    const b = el("button", "btn");
+    b.type = "button";
+    b.innerHTML = icon("x") + "<span>Ontkoppelen</span>";
+    b.onclick = async () => {
+      const ok = await confirmDialog({
+        title: `iButton ${p.number ? "#" + p.number : p.id} ontkoppelen?`,
+        body: `Hij betaalt dan niet meer voor ${p.user}. Bij de volgende aankoop vraagt de automaat opnieuw wie het is.`,
+        confirmLabel: "Ontkoppelen",
+      });
+      if (!ok) return;
+      setBusy(b, true, "Ontkoppelen…");
+      const res = await fetch(`/api/ibuttons/pairings/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+      if (res.ok) { toast(`iButton ontkoppeld van ${p.user}`, "good", "key-round"); loadIbuttons(); }
+      else { setBusy(b, false); toast("Ontkoppelen lukte niet", "error"); }
+    };
+    act.append(b);
+    tr.append(act);
+    body.append(tr);
+  }
+  t.append(body);
+  box.append(t);
+}
+
+loadIbuttons();
 setupPowerButton();
 connectLive({
+  sales: loadIbuttons,   // a pairing is logged like a sale
   display: (d) => { wantedBoot = d.power_boot_ms; showDisplay(d); showArduinoBoot(lastState); },
   ibutton: ibuttonToast,
   notice: (ev) => toast(ev.text, ev.level === "error" ? "error" : "info"),
